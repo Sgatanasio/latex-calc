@@ -34,7 +34,7 @@ extern SymbolTable table;
 		return NUMBER;
 }
 
-[a-zA-Z]+ {
+\\?[a-zA-Z]+ {
 	std::string id(yytext);
 	yylval.string = strdup(yytext);
 
@@ -47,8 +47,6 @@ extern SymbolTable table;
 		return s->getToken();
 	}
 }
-
-
 
 	/* ARITHMETIC OPERATORS */
 
