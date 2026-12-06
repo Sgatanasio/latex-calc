@@ -4,7 +4,6 @@
 
 #include <iostream>
 #include <string.h>
-#include <cstdlib>
 
 #include "parser.tab.h"
 #include "table/init.hpp"
@@ -30,7 +29,7 @@ extern SymbolTable table;
 	/* NUMBERS */
 
 ([0-9]+\.[0-9]*|[0-9]*\.[0-9]+|[0-9]+)([eE][+\-]?[0-9]+)? 	{
-		yylval.number = atof(yytext);
+		yylval.string = strdup(yytext);
 		return NUMBER;
 }
 

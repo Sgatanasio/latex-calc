@@ -1,5 +1,7 @@
 #include "tree.hpp"
 
+#include <cln/cln.h>
+
 #include <cctype>
 #include <cmath>
 #include <iostream>
@@ -9,6 +11,65 @@
 #include <vector>
 
 namespace {
+
+GiNaC::numeric parseDecimalLiteral(const std::string & literal) {
+	const std::size_t expPos = literal.find_first_of("eE");
+	const std::string mantissa = (expPos == std::string::npos)
+		? literal
+		: literal.substr(0, expPos);
+
+	const std::size_t dotPos = mantissa.find('.');
+	const std::string intPart = (dotPos == std::string::npos)
+		? mantissa
+		: mantissa.substr(0, dotPos);
+	const std::string fracPart = (dotPos == std::string::npos)
+		? std::string()
+		: mantissa.substr(dotPos + 1);
+
+	std::string digits = intPart + fracPart;
+	const std::size_t firstNonZero = digits.find_first_not_of('0');
+	if (firstNonZero == std::string::npos)
+		return GiNaC::numeric(0);
+	digits.erase(0, firstNonZero);
+
+	const std::size_t lastNonZero = digits.find_last_not_of('0');
+	const std::size_t trailingZeros = digits.size() - 1 - lastNonZero;
+	digits.erase(lastNonZero + 1);
+
+	long long exp10 = 0;
+	if (expPos != std::string::npos) {
+		std::size_t idx = expPos + 1;
+		bool negExp = false;
+		if (idx < literal.size() && (literal[idx] == '+' || literal[idx] == '-')) {
+			negExp = (literal[idx] == '-');
+			++idx;
+		}
+		for (; idx < literal.size(); ++idx) {
+			if (exp10 > 100000000LL)
+				throw std::overflow_error("decimal exponent out of range");
+			exp10 = exp10 * 10 + (literal[idx] - '0');
+		}
+		if (negExp)
+			exp10 = -exp10;
+	}
+
+	const long long netExp = exp10
+		- static_cast<long long>(fracPart.size())
+		+ static_cast<long long>(trailingZeros);
+
+	if (netExp >= 0) {
+		digits.append(static_cast<std::size_t>(netExp), '0');
+		const cln::cl_I numerator(digits.c_str());
+		return GiNaC::numeric(cln::cl_N(numerator));
+	}
+
+	const std::size_t denomZeros = static_cast<std::size_t>(-netExp);
+	const std::string denomDigits = "1" + std::string(denomZeros, '0');
+	const cln::cl_I numerator(digits.c_str());
+	const cln::cl_I denominator(denomDigits.c_str());
+	const cln::cl_RA rational = cln::cl_RA(numerator) / denominator;
+	return GiNaC::numeric(cln::cl_N(rational));
+}
 
 void printTree(const ExpNode & node, std::ostream & out,
                const std::string & prefix, bool isLast, bool isRoot) {
@@ -257,7 +318,7 @@ void ExpNode::printAST() const {
 // ---------------------------------------------------------------------------
 
 void NumNode::printLabel(std::ostream & out) const {
-	out << this->_value;
+	out << this->_literal;
 }
 
 std::vector<const ExpNode *> NumNode::children() const {
@@ -265,11 +326,7 @@ std::vector<const ExpNode *> NumNode::children() const {
 }
 
 GiNaC::ex NumNode::evaluate() const {
-	// Keep integral literals exact so operations such as factorial and mod
-	// receive a GiNaC integer instead of a floating-point number.
-	if (std::isfinite(this->_value) && std::floor(this->_value) == this->_value)
-		return GiNaC::numeric(static_cast<long long>(this->_value));
-	return GiNaC::numeric(this->_value);
+	return parseDecimalLiteral(this->_literal);
 }
 
 void SymNode::printLabel(std::ostream & out) const {

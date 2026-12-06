@@ -1,0 +1,16 @@
+% Regression fixture for existing expression evaluation and formatting
+2+2;
+2x+1;
+x+x;
+\pi;
+\pi/6;
+\sqrt{-1};
+\sqrt{2};
+5!;
+10 \mod 3;
+25%;
+|-3|;
+\sin(\pi/6);
+\arcsin(1/2);
+\cos(0);
+

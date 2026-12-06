@@ -1,6 +1,5 @@
 %{
 // INCLUDES
-#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -46,7 +45,6 @@ class ExpNode;
 }
 
 %union {
-	double number;
 	char * string;
 	const char * name;
 	ExpNode * exp;
@@ -59,7 +57,7 @@ class ExpNode;
 %destructor { std::free($$); } <string>
 
 // Valores literales
-%token <number> NUMBER
+%token <string> NUMBER
 %token <string> VARIABLE
 
 // Operadores aritméticos
@@ -201,7 +199,9 @@ postfix :	primary
 
 primary :	NUMBER
 		{
-			$$ = new NumNode($1);
+			std::string text($1 != nullptr ? $1 : "0");
+			std::free($1);
+			$$ = new NumNode(std::move(text));
 		}
 		|	VARIABLE
 		{
@@ -215,7 +215,7 @@ primary :	NUMBER
 		}
 		|	E
 		{
-			$$ = new LiteralNode("e", GiNaC::numeric(std::exp(1.0)));
+			$$ = new LiteralNode("e", GiNaC::exp(GiNaC::ex(1)));
 		}
 		|	ANS
 		{

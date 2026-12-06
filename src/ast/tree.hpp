@@ -35,9 +35,9 @@ class ExpNode {
 
 class NumNode: public ExpNode {
 	private:
-		double _value;
+		std::string _literal;
 	public:
-		explicit NumNode(double value): _value(value) {}
+		explicit NumNode(std::string literal): _literal(std::move(literal)) {}
 
 		void printLabel(std::ostream & out) const override;
 		std::vector<const ExpNode *> children() const override;
