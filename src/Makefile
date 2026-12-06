@@ -7,6 +7,8 @@ MAIN_OBJ    := $(BUILD_DIR)/main.o
 MAIN_DEP    := $(MAIN_OBJ:.o=.d)
 TABLE_LIB   := $(BUILD_DIR)/table/libtable.a
 TABLE_DIR   := $(SRC_DIR)/table
+SOLVER_LIB  := $(BUILD_DIR)/solver/libsolver.a
+SOLVER_DIR  := $(SRC_DIR)/solver
 AST_LIB     := $(BUILD_DIR)/ast/libast.a
 AST_DIR     := $(SRC_DIR)/ast
 PARSER_OBJ  := $(PARSER_DIR)/parser.tab.o
@@ -18,7 +20,7 @@ DEPS        := $(MAIN_DEP) $(PARSER_OBJ:.o=.d) $(LEXER_OBJ:.o=.d)
 all: $(TARGET)
 
 # Objects come before the static libraries that satisfy their references.
-$(TARGET): $(MAIN_OBJ) $(PARSER_OBJ) $(LEXER_OBJ) $(TABLE_LIB) $(AST_LIB)
+$(TARGET): $(MAIN_OBJ) $(PARSER_OBJ) $(LEXER_OBJ) $(TABLE_LIB) $(SOLVER_LIB) $(AST_LIB)
 	@mkdir -p $(BIN_DIR)
 	@printf "  LD      %s\n" "$@"
 	@$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -32,6 +34,9 @@ $(MAIN_OBJ): $(SRC_DIR)/main.cpp $(PARSER_H)
 # exist first because init.cpp includes it.
 $(TABLE_LIB): FORCE | $(PARSER_H)
 	@$(MAKE) -s -C $(TABLE_DIR)
+
+$(SOLVER_LIB): FORCE
+	@$(MAKE) -s -C $(SOLVER_DIR)
 
 $(AST_LIB): FORCE
 	@$(MAKE) -s -C $(AST_DIR)
@@ -51,6 +56,7 @@ FORCE:
 
 clean:
 	@$(MAKE) -C $(TABLE_DIR) clean
+	@$(MAKE) -C $(SOLVER_DIR) clean
 	@$(MAKE) -C $(AST_DIR) clean
 	@rm -rf $(BUILD_DIR) $(BIN_DIR)
 	@printf "  CLEAN   %s\n" "$(BUILD_DIR) $(BIN_DIR)"

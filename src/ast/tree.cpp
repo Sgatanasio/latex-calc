@@ -2,6 +2,7 @@
 
 #include <cln/cln.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <iostream>
@@ -155,19 +156,42 @@ bool needsExponentParens(const GiNaC::ex & exponent) {
 }
 
 PrintedExpr printSum(const GiNaC::ex & expression) {
-	PrintedExpr result;
+	struct SumTerm {
+		bool numeric;
+		bool negative;
+		PrintedExpr printed;
+	};
+
+	std::vector<SumTerm> terms;
+	terms.reserve(expression.nops());
 	for (std::size_t i = 0; i < expression.nops(); ++i) {
 		const GiNaC::ex & term = expression.op(i);
 		const bool negative = isNegativeTerm(term);
-		const PrintedExpr printed = printExpr(negative ? -term : term);
+		terms.push_back({
+			GiNaC::is_a<GiNaC::numeric>(term),
+			negative,
+			printExpr(negative ? -term : term)
+		});
+	}
 
+	// GiNaC orders non-numeric expairseq terms by ASLR-dependent hashes; sort
+	// them deterministically while keeping any numeric constant term last.
+	std::stable_sort(terms.begin(), terms.end(),
+		[](const SumTerm & a, const SumTerm & b) {
+			if (a.numeric != b.numeric)
+				return !a.numeric;
+			return a.printed.text < b.printed.text;
+		});
+
+	PrintedExpr result;
+	for (std::size_t i = 0; i < terms.size(); ++i) {
 		if (i == 0) {
-			if (negative)
+			if (terms[i].negative)
 				result.text += '-';
 		} else {
-			result.text += negative ? '-' : '+';
+			result.text += terms[i].negative ? '-' : '+';
 		}
-		result.text += printed.text;
+		result.text += terms[i].printed.text;
 	}
 	return result;
 }
@@ -226,8 +250,16 @@ PrintedExpr printProduct(const GiNaC::ex & expression) {
 		printedCoefficient.numeric = true;
 		parts.push_back(printedCoefficient);
 	}
+	std::vector<PrintedExpr> factors;
+	factors.reserve(count);
 	for (std::size_t i = 0; i < count; ++i)
-		parts.push_back(printFactor(expression.op(i)));
+		factors.push_back(printFactor(expression.op(i)));
+
+	std::sort(factors.begin(), factors.end(),
+		[](const PrintedExpr & a, const PrintedExpr & b) {
+			return a.text < b.text;
+		});
+	parts.insert(parts.end(), factors.begin(), factors.end());
 
 	PrintedExpr result;
 	if (negative)

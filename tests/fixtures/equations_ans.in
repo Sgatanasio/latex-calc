@@ -1,0 +1,9 @@
+% Equations do not update \ans or bind variables
+2+2;
+x=5;
+\ans;
+x=x;
+\ans;
+x+y=3;
+\ans;
+x;

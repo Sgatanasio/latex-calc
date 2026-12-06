@@ -1,0 +1,7 @@
+% Multi-variable relations and silent 1-variable fallback (no unsolved marker)
+x+y=3;
+x+y=x+z;
+a+b+c=0;
+2x+1=5;
+x+y=y+3;
+x^2=4;

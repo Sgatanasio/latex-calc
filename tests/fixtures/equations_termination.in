@@ -1,0 +1,6 @@
+% Equations terminated by newline or semicolon, mixed with expressions
+x=x
+x+1=x+2;
+2+2
+x+y=3
+2+2=5;x=x;

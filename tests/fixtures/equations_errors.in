@@ -1,0 +1,6 @@
+% Equation syntax errors do not embed '=' inside expressions
+a=b=c;
+(x=1)+2;
+\sin(x=1);
+2+2;
+x=x;

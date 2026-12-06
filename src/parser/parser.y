@@ -10,6 +10,7 @@
 #include <ginac/ginac.h>
 
 #include "ast/tree.hpp"
+#include "solver/solver.hpp"
 
 int yylex();
 void yyerror(const char * msg);
@@ -25,10 +26,10 @@ std::unique_ptr<ExpNode> own(ExpNode * node) {
 
 } // namespace
 
-// ASTs built for each expression in the input program, in input order.
-std::vector<std::unique_ptr<ExpNode> > programAST;
+// ASTs built for each statement in the input program, in input order.
+std::vector<std::unique_ptr<Statement> > programAST;
 
-const std::vector<std::unique_ptr<ExpNode> > & getProgramAST() {
+const std::vector<std::unique_ptr<Statement> > & getProgramAST() {
 	return programAST;
 }
 
@@ -102,7 +103,20 @@ statement:
 			std::unique_ptr<ExpNode> expression = own($1);
 			printExpression(std::cout, expression->evaluate().eval());
 			std::cout << std::endl;
-			programAST.push_back(std::move(expression));
+			programAST.push_back(
+				std::make_unique<ExpressionStatement>(std::move(expression)));
+		}
+		|	exp EQUAL exp STMT_END
+		{
+			std::unique_ptr<ExpNode> lhs = own($1);
+			std::unique_ptr<ExpNode> rhs = own($3);
+			const EquationResult result = solveEquation(
+				lhs->evaluate(), rhs->evaluate());
+			printEquationResult(std::cout, result);
+			std::cout << std::endl;
+			programAST.push_back(
+				std::make_unique<EquationStatement>(
+					std::move(lhs), std::move(rhs)));
 		}
 		|	STMT_END
 		{

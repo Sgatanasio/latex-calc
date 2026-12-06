@@ -1,0 +1,3 @@
+line 2: syntax error, unexpected EQUAL, expecting STMT_END
+line 3: syntax error, unexpected EQUAL, expecting RPAREN
+line 4: syntax error, unexpected EQUAL, expecting RPAREN

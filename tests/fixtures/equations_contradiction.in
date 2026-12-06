@@ -1,0 +1,8 @@
+% Contradictions cancel common additive terms and print simplified sides
+x+1=x+2;
+2+2=5;
+x=x+1;
+2x+1=2x+3;
+x+y+1=x+y+2;
+1/2=0.25;
+x-x+3=4;

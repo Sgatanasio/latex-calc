@@ -229,8 +229,34 @@ class CallNode: public ExpNode {
 		GiNaC::ex evaluate() const override;
 };
 
-// Placeholder for a future program-level AST container.
-class AST {
+// Top-level input statements. An Equation is strictly a Statement and never
+// an ExpNode, so equations cannot nest inside expressions.
+class Statement {
+	public:
+		virtual ~Statement() = default;
+};
+
+class ExpressionStatement: public Statement {
+	private:
+		std::unique_ptr<ExpNode> _expression;
+	public:
+		explicit ExpressionStatement(std::unique_ptr<ExpNode> expression)
+			: _expression(std::move(expression)) {}
+
+		const ExpNode & expression() const { return *this->_expression; }
+};
+
+class EquationStatement: public Statement {
+	private:
+		std::unique_ptr<ExpNode> _lhs;
+		std::unique_ptr<ExpNode> _rhs;
+	public:
+		EquationStatement(std::unique_ptr<ExpNode> lhs,
+		                  std::unique_ptr<ExpNode> rhs)
+			: _lhs(std::move(lhs)), _rhs(std::move(rhs)) {}
+
+		const ExpNode & lhs() const { return *this->_lhs; }
+		const ExpNode & rhs() const { return *this->_rhs; }
 };
 
 #endif
