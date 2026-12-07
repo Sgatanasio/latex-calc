@@ -1,0 +1,4 @@
+% Relations are printed expanded, never factored
+(x+1)(x+2)=y;
+(x+y)^2=z;
+2(x+y)=4;

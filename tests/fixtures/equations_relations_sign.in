@@ -1,0 +1,4 @@
+% A negative leading coefficient is flipped to positive
+-x-y=-3;
+-2x+y=0;
+-x^2+y=0;
