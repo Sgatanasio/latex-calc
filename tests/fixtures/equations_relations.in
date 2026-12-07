@@ -1,4 +1,4 @@
-% Multi-variable relations and silent 1-variable fallback (no unsolved marker)
+% Multi-variable relations and exact one-variable polynomial solutions
 x+y=3;
 x+y=x+z;
 a+b+c=0;

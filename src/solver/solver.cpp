@@ -2,6 +2,7 @@
 
 #include "ast/tree.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -78,16 +79,338 @@ std::vector<GiNaC::symbol> collectFreeVariables(const GiNaC::ex & lhs,
 	return vars;
 }
 
+// A polynomial in one variable with exact rational coefficients, indexed by
+// the power of that variable.
+struct Polynomial {
+	int degree = 0;
+	std::vector<GiNaC::ex> coefficients;
+};
+
+bool extractPolynomial(const GiNaC::ex & expression,
+                       const GiNaC::symbol & variable,
+                       Polynomial & polynomial) {
+	if (!expression.is_polynomial(variable))
+		return false;
+
+	polynomial.degree = expression.degree(variable);
+	if (polynomial.degree < 0)
+		return false;
+	polynomial.coefficients.assign(
+		static_cast<std::size_t>(polynomial.degree) + 1, GiNaC::ex(0));
+
+	for (int i = 0; i <= polynomial.degree; ++i) {
+		const GiNaC::ex coefficient = expression.coeff(variable, i);
+		if (!GiNaC::is_a<GiNaC::numeric>(coefficient))
+			return false;
+		if (!GiNaC::ex_to<GiNaC::numeric>(coefficient).is_rational())
+			return false;
+		polynomial.coefficients[static_cast<std::size_t>(i)] = coefficient;
+	}
+	return true;
+}
+
+// Builds the exact real `degree`-th root of a rational. Returns false when no
+// real root exists, which happens for an even degree and a negative radicand.
+bool realNthRoot(const GiNaC::numeric & radicand, int degree,
+                 GiNaC::ex & root) {
+	if (radicand.is_zero()) {
+		root = GiNaC::ex(0);
+		return true;
+	}
+
+	const bool negative = radicand.is_negative();
+	if (negative && degree % 2 == 0)
+		return false;
+
+	const GiNaC::numeric magnitude = negative ? -radicand : radicand;
+	GiNaC::ex magnitudeRoot;
+	if (degree == 1) {
+		magnitudeRoot = GiNaC::ex(magnitude);
+	} else {
+		// Use the two-expression overload so GiNaC keeps an inexact radical
+		// symbolic (2^(1/3)) instead of approximating it as a double.
+		magnitudeRoot = GiNaC::pow(GiNaC::ex(magnitude),
+		                           GiNaC::ex(GiNaC::numeric(1, degree)));
+	}
+
+	root = negative ? -magnitudeRoot : magnitudeRoot;
+	return true;
+}
+
+// Handles a*x^n + b = 0, where n is the polynomial degree. Returns true when
+// the polynomial has this shape, even if it has no real root.
+bool solvePurePower(const Polynomial & polynomial,
+                    std::vector<GiNaC::ex> & roots) {
+	std::vector<int> nonZero;
+	for (int i = 0; i <= polynomial.degree; ++i) {
+		if (!polynomial.coefficients[static_cast<std::size_t>(i)].is_zero())
+			nonZero.push_back(i);
+	}
+
+	const bool constantPlusPower = nonZero.size() == 2 && nonZero[0] == 0
+		&& nonZero[1] == polynomial.degree;
+	const bool powerOnly = nonZero.size() == 1
+		&& nonZero[0] == polynomial.degree && polynomial.degree >= 1;
+	if (!constantPlusPower && !powerOnly)
+		return false;
+
+	const GiNaC::ex leading
+		= polynomial.coefficients[static_cast<std::size_t>(polynomial.degree)];
+	const GiNaC::ex constant = constantPlusPower
+		? polynomial.coefficients[0]
+		: GiNaC::ex(0);
+	const GiNaC::ex target = (-constant / leading).eval();
+	const GiNaC::numeric & value = GiNaC::ex_to<GiNaC::numeric>(target);
+
+	GiNaC::ex root;
+	if (!realNthRoot(value, polynomial.degree, root))
+		return true;
+	roots.push_back(root);
+	if (polynomial.degree % 2 == 0 && !root.is_zero())
+		roots.push_back(-root);
+	return true;
+}
+
+bool solveQuadratic(const GiNaC::ex & a, const GiNaC::ex & b,
+                    const GiNaC::ex & c, std::vector<GiNaC::ex> & roots) {
+	const GiNaC::ex discriminant = b * b - 4 * a * c;
+	const GiNaC::numeric & value
+		= GiNaC::ex_to<GiNaC::numeric>(discriminant);
+	if (value.is_negative())
+		return true; // No real roots from this factor.
+
+	const GiNaC::ex squareRoot = GiNaC::sqrt(GiNaC::ex(value));
+	const GiNaC::ex denominator = 2 * a;
+	roots.push_back((-b + squareRoot) / denominator);
+	roots.push_back((-b - squareRoot) / denominator);
+	return true;
+}
+
+// Factors the polynomial over the rationals and solves each irreducible
+// linear or quadratic factor. Returns false when a residual factor has degree
+// three or more, which is outside the exactly solvable subset.
+bool solveByFactoring(const GiNaC::ex & polynomial,
+                      const GiNaC::symbol & variable,
+                      std::vector<GiNaC::ex> & roots) {
+	const GiNaC::ex factored = GiNaC::factor(polynomial);
+
+	std::vector<GiNaC::ex> factors;
+	if (GiNaC::is_a<GiNaC::mul>(factored)) {
+		for (std::size_t i = 0; i < factored.nops(); ++i)
+			factors.push_back(factored.op(i));
+	} else {
+		factors.push_back(factored);
+	}
+
+	for (const GiNaC::ex & factor : factors) {
+		GiNaC::ex base = factor;
+		if (GiNaC::is_a<GiNaC::power>(base))
+			base = base.op(0);
+		if (GiNaC::is_a<GiNaC::numeric>(base))
+			continue;
+
+		Polynomial factorPolynomial;
+		if (!extractPolynomial(base, variable, factorPolynomial))
+			return false;
+		if (factorPolynomial.degree == 0)
+			continue;
+
+		if (factorPolynomial.degree == 1) {
+			roots.push_back((-factorPolynomial.coefficients[0]
+			                 / factorPolynomial.coefficients[1]).eval());
+		} else if (factorPolynomial.degree == 2) {
+			if (!solveQuadratic(factorPolynomial.coefficients[2],
+			                    factorPolynomial.coefficients[1],
+			                    factorPolynomial.coefficients[0], roots))
+				return false;
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+double approximateValue(const GiNaC::ex & value) {
+	const GiNaC::ex evaluated = value.evalf();
+	if (!GiNaC::is_a<GiNaC::numeric>(evaluated))
+		return 0;
+	return GiNaC::ex_to<GiNaC::numeric>(evaluated).to_double();
+}
+
+void sortAndDeduplicate(std::vector<GiNaC::ex> & roots) {
+	std::vector<GiNaC::ex> unique;
+	for (const GiNaC::ex & root : roots) {
+		bool duplicate = false;
+		for (const GiNaC::ex & existing : unique) {
+			if (existing.is_equal(root)) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (!duplicate)
+			unique.push_back(root);
+	}
+
+	std::stable_sort(unique.begin(), unique.end(),
+		[](const GiNaC::ex & a, const GiNaC::ex & b) {
+			return approximateValue(a) < approximateValue(b);
+		});
+	roots.swap(unique);
+}
+
 EquationResult solveUnivariate(const GiNaC::ex & lhs,
                              const GiNaC::ex & rhs,
-                             const GiNaC::symbol & /*variable*/) {
-	return Relation{lhs, rhs};
+                             const GiNaC::symbol & variable) {
+	const GiNaC::ex polynomial = (lhs - rhs).expand();
+	if (polynomial.is_zero())
+		return Identity{};
+
+	Polynomial info;
+	if (!extractPolynomial(polynomial, variable, info))
+		return Relation{lhs, rhs};
+	if (info.degree == 0)
+		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
+
+	std::vector<GiNaC::ex> roots;
+	if (!solvePurePower(info, roots)
+	    && !solveByFactoring(polynomial, variable, roots))
+		return Relation{lhs, rhs};
+
+	sortAndDeduplicate(roots);
+	if (roots.empty())
+		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
+	return SolutionSet{variable, roots};
 }
 
 void printSides(std::ostream & out, const GiNaC::ex & lhs, const GiNaC::ex & rhs) {
 	printExpression(out, lhs);
 	out << '=';
 	printExpression(out, rhs);
+}
+
+// ---------------------------------------------------------------------------
+// Solution-value printing
+//
+// Solution values use LaTeX-style braced exponents, so an exact radical prints
+// as 2^{1/3} instead of the ordinary expression form 2^(1/3). This path is
+// separate from printExpression so ordinary Expression statements are
+// unchanged, and later tickets can extend it with \pi, families, intervals,
+// and exclusions.
+// ---------------------------------------------------------------------------
+
+bool isNegativeSolutionValue(const GiNaC::ex & value);
+
+bool solutionValueNeedsParens(const GiNaC::ex & value) {
+	if (GiNaC::is_a<GiNaC::add>(value) || GiNaC::is_a<GiNaC::mul>(value))
+		return true;
+	if (GiNaC::is_a<GiNaC::numeric>(value)) {
+		const GiNaC::numeric & number = GiNaC::ex_to<GiNaC::numeric>(value);
+		return number.is_negative()
+			|| (number.is_rational() && !number.is_integer());
+	}
+	return false;
+}
+
+void printSolutionValue(std::ostream & out, const GiNaC::ex & value);
+
+void printSolutionPower(std::ostream & out, const GiNaC::ex & value) {
+	const GiNaC::ex & base = value.op(0);
+	const GiNaC::ex & exponent = value.op(1);
+
+	const bool parenthesize = solutionValueNeedsParens(base);
+	if (parenthesize)
+		out << '(';
+	printSolutionValue(out, base);
+	if (parenthesize)
+		out << ')';
+
+	out << "^{";
+	printSolutionValue(out, exponent);
+	out << '}';
+}
+
+void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
+	std::size_t count = value.nops();
+	GiNaC::ex coefficient(1);
+	bool hasCoefficient = false;
+
+	// GiNaC stores a product's numeric coefficient as its last operand.
+	if (count > 0 && GiNaC::is_a<GiNaC::numeric>(value.op(count - 1))) {
+		coefficient = value.op(count - 1);
+		hasCoefficient = true;
+		--count;
+	}
+
+	const bool negative = hasCoefficient
+		&& GiNaC::ex_to<GiNaC::numeric>(coefficient).is_negative();
+	if (negative)
+		coefficient = -coefficient;
+
+	if (negative)
+		out << '-';
+
+	bool wrote = false;
+	if (hasCoefficient && !coefficient.is_equal(1)) {
+		out << coefficient;
+		wrote = true;
+	}
+
+	for (std::size_t i = 0; i < count; ++i) {
+		if (wrote)
+			out << '*';
+		const GiNaC::ex & factor = value.op(i);
+		const bool parenthesize = GiNaC::is_a<GiNaC::add>(factor);
+		if (parenthesize)
+			out << '(';
+		printSolutionValue(out, factor);
+		if (parenthesize)
+			out << ')';
+		wrote = true;
+	}
+
+	if (!wrote)
+		out << '1';
+}
+
+void printSolutionSum(std::ostream & out, const GiNaC::ex & value) {
+	for (std::size_t i = 0; i < value.nops(); ++i) {
+		const GiNaC::ex & term = value.op(i);
+		const bool negative = isNegativeSolutionValue(term);
+		if (i == 0) {
+			if (negative)
+				out << '-';
+		} else {
+			out << (negative ? '-' : '+');
+		}
+		printSolutionValue(out, negative ? -term : term);
+	}
+}
+
+bool isNegativeSolutionValue(const GiNaC::ex & value) {
+	if (GiNaC::is_a<GiNaC::numeric>(value))
+		return GiNaC::ex_to<GiNaC::numeric>(value).is_negative();
+	if (GiNaC::is_a<GiNaC::mul>(value) && value.nops() > 0) {
+		const GiNaC::ex & coefficient = value.op(value.nops() - 1);
+		if (GiNaC::is_a<GiNaC::numeric>(coefficient))
+			return GiNaC::ex_to<GiNaC::numeric>(coefficient).is_negative();
+	}
+	return false;
+}
+
+void printSolutionValue(std::ostream & out, const GiNaC::ex & value) {
+	if (GiNaC::is_a<GiNaC::power>(value)) {
+		printSolutionPower(out, value);
+		return;
+	}
+	if (GiNaC::is_a<GiNaC::mul>(value)) {
+		printSolutionProduct(out, value);
+		return;
+	}
+	if (GiNaC::is_a<GiNaC::add>(value)) {
+		printSolutionSum(out, value);
+		return;
+	}
+	printExpression(out, value);
 }
 
 } // namespace
@@ -124,8 +447,10 @@ void printEquationResult(std::ostream & out, const EquationResult & result) {
 	if (const auto * solutionSet = std::get_if<SolutionSet>(&result)) {
 		for (std::size_t i = 0; i < solutionSet->solutions.size(); ++i) {
 			if (i > 0)
-				out << ", ";
-			printSides(out, solutionSet->variable, solutionSet->solutions[i]);
+				out << " or ";
+			printExpression(out, solutionSet->variable);
+			out << '=';
+			printSolutionValue(out, solutionSet->solutions[i]);
 		}
 	}
 }

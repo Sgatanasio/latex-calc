@@ -19,7 +19,8 @@ struct Relation {
 	GiNaC::ex rhs;
 };
 
-// Placeholder model for upcoming tickets that solve 1-variable equations.
+// Exact real solutions for a one-variable equation. An empty set is reported
+// as a Contradiction instead, so `solutions` always holds at least one value.
 struct SolutionSet {
 	GiNaC::symbol variable;
 	std::vector<GiNaC::ex> solutions;

@@ -1,0 +1,9 @@
+% Exact polynomial solving for one free variable (ticket 5 acceptance)
+2x+3=7;
+x^2=4;
+(x-1)^2=0;
+x^3=2;
+x^4=16;
+x^5=-32;
+x^2=-1;
+x^5-x+1=0;
