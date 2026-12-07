@@ -1,0 +1,9 @@
+% Same function on both sides
+\cos(x)=\cos(2x);
+\tan(x)=\tan(2x);
+\ln(x)=\ln(2x);
+\ln(2x)=\ln(3x-1);
+\sqrt{x}=\sqrt{x+2};
+\sqrt{x+1}=\sqrt{2x};
+\sin(x)=0;
+\cos(x)=-1;

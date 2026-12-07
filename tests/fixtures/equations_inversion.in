@@ -1,0 +1,10 @@
+% Function inversion and periodic solution families (ticket 7 acceptance)
+\sin(x)=1/2;
+\cos(x)=0;
+\sin(2x+1)=1/2;
+\ln(x)=\ln(2x-1);
+\sin(x)=\sin(2x);
+\sin(x)=2;
+\sin(x)=\cos(x);
+\ln(x)=x-1;
+\e^x=x;

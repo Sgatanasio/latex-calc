@@ -1,0 +1,11 @@
+% Candidates outside a function's real range are rejected
+\sin(x)=2;
+\cos(x)=3;
+\cosh(x)=0;
+\tanh(x)=1;
+\arcsin(x)=2;
+\arccos(x)=-1;
+\exp(x)=-1;
+\sqrt{x}=-1;
+\sqrt{x}=-2;
+\sinh(x)=\sinh(x);

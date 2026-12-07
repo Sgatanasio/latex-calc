@@ -19,11 +19,20 @@ struct Relation {
 	GiNaC::ex rhs;
 };
 
+// An infinite arithmetic family base + step*k, where k ranges over the
+// integers. The reserved parameter symbol is internal to the solver.
+struct SolutionFamily {
+	GiNaC::ex base;
+	GiNaC::ex step;
+};
+
 // Exact real solutions for a one-variable equation. An empty set is reported
-// as a Contradiction instead, so `solutions` always holds at least one value.
+// as a Contradiction instead, so a SolutionSet always holds at least one
+// finite value or family.
 struct SolutionSet {
 	GiNaC::symbol variable;
 	std::vector<GiNaC::ex> solutions;
+	std::vector<SolutionFamily> families;
 };
 
 using EquationResult = std::variant<Identity, Contradiction, Relation, SolutionSet>;

@@ -33,6 +33,9 @@ extern SymbolTable table;
 		return NUMBER;
 }
 
+\\log10		{ return LOG10; }
+\\log2		{ return LOG2; }
+
 \\?[a-zA-Z]+ {
 	std::string id(yytext);
 	yylval.string = strdup(yytext);

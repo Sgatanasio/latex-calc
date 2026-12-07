@@ -489,10 +489,12 @@ GiNaC::ex CallNode::evaluate() const {
 
 	if (this->_name == "log" || this->_name == "ln")
 		return GiNaC::log(args[0]);
+	// The base must stay symbolic. Passing a numeric would evaluate log(10)
+	// to an inexact floating value and break exact solving.
 	if (this->_name == "log10")
-		return GiNaC::log(args[0]) / GiNaC::log(GiNaC::numeric(10));
+		return GiNaC::log(args[0]) / GiNaC::log(GiNaC::ex(10));
 	if (this->_name == "log2")
-		return GiNaC::log(args[0]) / GiNaC::log(GiNaC::numeric(2));
+		return GiNaC::log(args[0]) / GiNaC::log(GiNaC::ex(2));
 
 	if (this->_name == "sin")
 		return GiNaC::sin(args[0]);

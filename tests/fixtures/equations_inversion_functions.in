@@ -1,0 +1,24 @@
+% Direct inversion of elementary functions
+\exp(x)=1;
+\exp(x)=0;
+\ln(x)=0;
+\log(x)=0;
+\log10(x)=2;
+\log2(x)=3;
+\sqrt{x}=9;
+\sqrt{x}=-1;
+\cbrt{x}=-2;
+\sinh(x)=0;
+\cosh(x)=1;
+\cosh(x)=0;
+\tanh(x)=0;
+\tanh(x)=1;
+\tan(x)=1;
+\arcsin(x)=0;
+\arccos(x)=0;
+\arccos(x)=\pi;
+\arctan(x)=0;
+\arcsin(x)=2;
+\asinh(x)=0;
+\acosh(x)=0;
+\atanh(x)=0;

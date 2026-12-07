@@ -3,7 +3,9 @@
 #include "ast/tree.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace {
@@ -383,6 +385,670 @@ bool canonicalizeRelation(const GiNaC::ex & difference,
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// Function inversion
+//
+// A function equation is inverted one outer function at a time. Inverting a
+// periodic function introduces a reserved integer parameter; an argument that
+// is linear in the free variable then turns that parameter into a Solution
+// family. Nested inversions that would need a constrained parameter are left
+// unsolved and fall back to a Relation.
+// ---------------------------------------------------------------------------
+
+const GiNaC::symbol & parameterSymbol() {
+	static const GiNaC::symbol parameter("__k");
+	return parameter;
+}
+
+bool hasParameter(const GiNaC::ex & expression) {
+	return expression.has(parameterSymbol());
+}
+
+double realApprox(const GiNaC::ex & value) {
+	const GiNaC::ex evaluated = value.evalf();
+	if (!GiNaC::is_a<GiNaC::numeric>(evaluated))
+		return std::nan("");
+	const GiNaC::numeric & number
+		= GiNaC::ex_to<GiNaC::numeric>(evaluated);
+	if (!number.is_real())
+		return std::nan("");
+	return number.to_double();
+}
+
+bool withinRange(double value, double low, double high) {
+	const double tolerance = 1e-10;
+	return value >= low - tolerance && value <= high + tolerance;
+}
+
+enum class AtomKind {
+	None,
+	Exp,
+	Log,
+	Log10,
+	Log2,
+	Sqrt,
+	Cbrt,
+	Sin,
+	Cos,
+	Tan,
+	Asin,
+	Acos,
+	Atan,
+	Sinh,
+	Cosh,
+	Tanh,
+	Asinh,
+	Acosh,
+	Atanh
+};
+
+struct Atom {
+	AtomKind kind = AtomKind::None;
+	GiNaC::ex argument;
+	// For a square root written as a product of roots, each radicand keeps
+	// its own domain restriction (all radicands must be non-negative).
+	std::vector<GiNaC::ex> radicands;
+};
+
+bool namedFunction(const GiNaC::ex & expression, const std::string & name,
+                   GiNaC::ex & argument) {
+	if (!GiNaC::is_a<GiNaC::function>(expression))
+		return false;
+	const GiNaC::function & function
+		= GiNaC::ex_to<GiNaC::function>(expression);
+	if (function.get_name() != name || function.nops() != 1)
+		return false;
+	argument = function.op(0);
+	return true;
+}
+
+// Matches log(argument)/log(base). The base logarithm must stay symbolic, so
+// callers pass an exact expression such as GiNaC::ex(10).
+bool namedLogarithm(const GiNaC::ex & expression, const GiNaC::ex & base,
+                    GiNaC::ex & argument) {
+	const GiNaC::ex scaled
+		= (expression * GiNaC::log(base)).eval();
+	return namedFunction(scaled, "log", argument);
+}
+
+bool squareRootFactor(const GiNaC::ex & factor, GiNaC::ex & radicand) {
+	if (!GiNaC::is_a<GiNaC::power>(factor))
+		return false;
+	if (!factor.op(1).is_equal(GiNaC::numeric(1, 2)))
+		return false;
+	radicand = factor.op(0);
+	return true;
+}
+
+// GiNaC rewrites sqrt(2*x) as sqrt(2)*sqrt(x). Reassemble such a product so
+// the solver still sees one square-root atom.
+bool detectSquareRootProduct(const GiNaC::ex & expression, Atom & atom) {
+	if (!GiNaC::is_a<GiNaC::mul>(expression))
+		return false;
+
+	GiNaC::ex product(1);
+	std::vector<GiNaC::ex> radicands;
+	bool hasRoot = false;
+	for (std::size_t i = 0; i < expression.nops(); ++i) {
+		const GiNaC::ex & factor = expression.op(i);
+		GiNaC::ex radicand;
+		if (squareRootFactor(factor, radicand)) {
+			hasRoot = true;
+			radicands.push_back(radicand);
+			product *= radicand;
+			continue;
+		}
+		if (GiNaC::is_a<GiNaC::numeric>(factor)) {
+			const GiNaC::numeric & number
+				= GiNaC::ex_to<GiNaC::numeric>(factor);
+			if (!number.is_real() || number.is_negative())
+				return false;
+			// c = sqrt(c^2), so a positive numeric factor moves inside.
+			product *= factor * factor;
+			continue;
+		}
+		return false;
+	}
+	if (!hasRoot)
+		return false;
+
+	atom = Atom{AtomKind::Sqrt, product.eval(), radicands};
+	return true;
+}
+
+bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
+	GiNaC::ex argument;
+	if (namedFunction(expression, "exp", argument)) {
+		atom = Atom{AtomKind::Exp, argument, {}};
+		return true;
+	}
+	if (namedFunction(expression, "log", argument)) {
+		atom = Atom{AtomKind::Log, argument, {}};
+		return true;
+	}
+	if (namedLogarithm(expression, GiNaC::ex(10), argument)) {
+		atom = Atom{AtomKind::Log10, argument, {}};
+		return true;
+	}
+	if (namedLogarithm(expression, GiNaC::ex(2), argument)) {
+		atom = Atom{AtomKind::Log2, argument, {}};
+		return true;
+	}
+
+	const struct {
+		const char * name;
+		AtomKind kind;
+	} functions[] = {
+		{"sin", AtomKind::Sin},     {"cos", AtomKind::Cos},
+		{"tan", AtomKind::Tan},     {"asin", AtomKind::Asin},
+		{"acos", AtomKind::Acos},   {"atan", AtomKind::Atan},
+		{"sinh", AtomKind::Sinh},   {"cosh", AtomKind::Cosh},
+		{"tanh", AtomKind::Tanh},   {"asinh", AtomKind::Asinh},
+		{"acosh", AtomKind::Acosh}, {"atanh", AtomKind::Atanh}
+	};
+	for (const auto & entry : functions) {
+		if (namedFunction(expression, entry.name, argument)) {
+			atom = Atom{entry.kind, argument, {}};
+			return true;
+		}
+	}
+
+	if (GiNaC::is_a<GiNaC::power>(expression)) {
+		const GiNaC::ex & exponent = expression.op(1);
+		if (exponent.is_equal(GiNaC::numeric(1, 2))) {
+			atom = Atom{AtomKind::Sqrt, expression.op(0),
+			            {expression.op(0)}};
+			return true;
+		}
+		if (exponent.is_equal(GiNaC::numeric(1, 3))) {
+			atom = Atom{AtomKind::Cbrt, expression.op(0), {}};
+			return true;
+		}
+	}
+
+	return detectSquareRootProduct(expression, atom);
+}
+
+enum class InversionResult { Ok, Empty, Unsupported };
+
+bool rangeRequired(AtomKind kind) {
+	switch (kind) {
+	case AtomKind::Exp:
+	case AtomKind::Sqrt:
+	case AtomKind::Sin:
+	case AtomKind::Cos:
+	case AtomKind::Asin:
+	case AtomKind::Acos:
+	case AtomKind::Cosh:
+	case AtomKind::Tanh:
+	case AtomKind::Acosh:
+		return true;
+	default:
+		return false;
+	}
+}
+
+InversionResult invertAtom(const Atom & atom, const GiNaC::ex & constant,
+                           std::vector<GiNaC::ex> & branches) {
+	const GiNaC::ex k = parameterSymbol();
+	const GiNaC::ex twoPi = 2 * GiNaC::Pi;
+
+	if (rangeRequired(atom.kind) && hasParameter(constant))
+		return InversionResult::Unsupported;
+
+	const double value = realApprox(constant);
+	// A complex constant has no real solution. Constants carrying the
+	// periodic parameter are handled by the range checks below.
+	if (!hasParameter(constant) && std::isnan(value))
+		return InversionResult::Empty;
+
+	switch (atom.kind) {
+	case AtomKind::Exp:
+		if (std::isnan(value) || value <= 0)
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::log(constant));
+		return InversionResult::Ok;
+	case AtomKind::Log:
+		branches.push_back(GiNaC::exp(constant));
+		return InversionResult::Ok;
+	case AtomKind::Log10:
+		branches.push_back(
+			GiNaC::pow(GiNaC::ex(10), constant));
+		return InversionResult::Ok;
+	case AtomKind::Log2:
+		branches.push_back(GiNaC::pow(GiNaC::ex(2), constant));
+		return InversionResult::Ok;
+	case AtomKind::Sqrt:
+		if (std::isnan(value) || value < 0)
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::pow(constant, 2));
+		return InversionResult::Ok;
+	case AtomKind::Cbrt:
+		branches.push_back(GiNaC::pow(constant, 3));
+		return InversionResult::Ok;
+	case AtomKind::Sin: {
+		if (std::isnan(value) || !withinRange(value, -1, 1))
+			return InversionResult::Empty;
+		const GiNaC::ex principal = GiNaC::asin(constant);
+		branches.push_back((principal + twoPi * k).eval());
+		branches.push_back(
+			(GiNaC::Pi - principal + twoPi * k).eval());
+		return InversionResult::Ok;
+	}
+	case AtomKind::Cos: {
+		if (std::isnan(value) || !withinRange(value, -1, 1))
+			return InversionResult::Empty;
+		const GiNaC::ex principal = GiNaC::acos(constant);
+		branches.push_back((principal + twoPi * k).eval());
+		branches.push_back((-principal + twoPi * k).eval());
+		return InversionResult::Ok;
+	}
+	case AtomKind::Tan:
+		branches.push_back(
+			(GiNaC::atan(constant) + GiNaC::Pi * k).eval());
+		return InversionResult::Ok;
+	case AtomKind::Asin:
+		if (std::isnan(value) || !withinRange(value, -1.5707963267948966,
+		                                       1.5707963267948966))
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::sin(constant));
+		return InversionResult::Ok;
+	case AtomKind::Acos:
+		if (std::isnan(value)
+		    || !withinRange(value, 0, 3.1415926535897932))
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::cos(constant));
+		return InversionResult::Ok;
+	case AtomKind::Atan:
+		branches.push_back(GiNaC::tan(constant));
+		return InversionResult::Ok;
+	case AtomKind::Sinh:
+		branches.push_back(GiNaC::asinh(constant));
+		return InversionResult::Ok;
+	case AtomKind::Cosh:
+		if (std::isnan(value) || value < 1)
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::acosh(constant));
+		branches.push_back(-GiNaC::acosh(constant));
+		return InversionResult::Ok;
+	case AtomKind::Tanh:
+		if (std::isnan(value) || value >= 1 || value <= -1)
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::atanh(constant));
+		return InversionResult::Ok;
+	case AtomKind::Asinh:
+		branches.push_back(GiNaC::sinh(constant));
+		return InversionResult::Ok;
+	case AtomKind::Acosh:
+		if (std::isnan(value) || value < 0)
+			return InversionResult::Empty;
+		branches.push_back(GiNaC::cosh(constant));
+		return InversionResult::Ok;
+	case AtomKind::Atanh:
+		branches.push_back(GiNaC::tanh(constant));
+		return InversionResult::Ok;
+	case AtomKind::None:
+		break;
+	}
+	return InversionResult::Unsupported;
+}
+
+enum class CoreStatus { Solved, Unsupported };
+
+CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+                     const GiNaC::symbol & variable, SolutionSet & out);
+
+bool filterSingleAtomDomain(SolutionSet & part, const Atom & atom,
+                            const GiNaC::symbol & variable);
+
+void appendSolutions(SolutionSet & target, const SolutionSet & source) {
+	target.solutions.insert(target.solutions.end(),
+	                        source.solutions.begin(),
+	                        source.solutions.end());
+	target.families.insert(target.families.end(),
+	                       source.families.begin(),
+	                       source.families.end());
+}
+
+CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
+                        const GiNaC::symbol & variable, SolutionSet & out) {
+	std::vector<GiNaC::ex> branches;
+	const InversionResult result = invertAtom(atom, constant, branches);
+	if (result == InversionResult::Empty)
+		return CoreStatus::Solved;
+	if (result == InversionResult::Unsupported)
+		return CoreStatus::Unsupported;
+
+	for (const GiNaC::ex & branch : branches) {
+		SolutionSet part{variable, {}, {}};
+		if (solveCore(atom.argument, branch, variable, part)
+		    == CoreStatus::Unsupported)
+			return CoreStatus::Unsupported;
+		if (!filterSingleAtomDomain(part, atom, variable))
+			return CoreStatus::Unsupported;
+		appendSolutions(out, part);
+	}
+	return CoreStatus::Solved;
+}
+
+bool restrictedDomain(AtomKind kind) {
+	switch (kind) {
+	case AtomKind::Log:
+	case AtomKind::Log10:
+	case AtomKind::Log2:
+	case AtomKind::Sqrt:
+	case AtomKind::Asin:
+	case AtomKind::Acos:
+	case AtomKind::Acosh:
+	case AtomKind::Atanh:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool valueInDomain(AtomKind kind, const GiNaC::ex & value) {
+	const double number = realApprox(value);
+	if (std::isnan(number))
+		return false;
+	switch (kind) {
+	case AtomKind::Log:
+	case AtomKind::Log10:
+	case AtomKind::Log2:
+		return number > 0;
+	case AtomKind::Sqrt:
+		return number >= 0;
+	case AtomKind::Asin:
+	case AtomKind::Acos:
+		return withinRange(number, -1, 1);
+	case AtomKind::Acosh:
+		return number >= 1;
+	case AtomKind::Atanh:
+		return number > -1 && number < 1;
+	default:
+		return true;
+	}
+}
+
+bool atomDomainHolds(const Atom & atom, const GiNaC::ex & solution,
+                     const GiNaC::symbol & variable) {
+	if (!atom.radicands.empty()) {
+		for (const GiNaC::ex & radicand : atom.radicands) {
+			if (!valueInDomain(AtomKind::Sqrt,
+			                   radicand.subs(variable == solution)))
+				return false;
+		}
+		return true;
+	}
+	return valueInDomain(atom.kind,
+	                     atom.argument.subs(variable == solution));
+}
+
+bool filterSingleAtomDomain(SolutionSet & part, const Atom & atom,
+                            const GiNaC::symbol & variable) {
+	if (atom.radicands.size() <= 1)
+		return true;
+	if (!part.families.empty())
+		return false;
+
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : part.solutions) {
+		if (atomDomainHolds(atom, solution, variable))
+			kept.push_back(solution);
+	}
+	part.solutions.swap(kept);
+	return true;
+}
+
+bool filterDomain(SolutionSet & part, const Atom & left, const Atom & right,
+                  const GiNaC::symbol & variable) {
+	if (!restrictedDomain(left.kind))
+		return true;
+	if (!part.families.empty())
+		return false;
+
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : part.solutions) {
+		if (atomDomainHolds(left, solution, variable)
+		    && atomDomainHolds(right, solution, variable))
+			kept.push_back(solution);
+	}
+	part.solutions.swap(kept);
+	return true;
+}
+
+CoreStatus solveSameFunction(const Atom & left, const Atom & right,
+                             const GiNaC::symbol & variable,
+                             SolutionSet & out) {
+	const GiNaC::ex k = parameterSymbol();
+	const GiNaC::ex twoPi = 2 * GiNaC::Pi;
+
+	std::vector<GiNaC::ex> branches;
+	switch (left.kind) {
+	case AtomKind::Sin:
+		branches.push_back((right.argument + twoPi * k).eval());
+		branches.push_back(
+			(GiNaC::Pi - right.argument + twoPi * k).eval());
+		break;
+	case AtomKind::Cos:
+		branches.push_back((right.argument + twoPi * k).eval());
+		branches.push_back((-right.argument + twoPi * k).eval());
+		break;
+	case AtomKind::Tan:
+		branches.push_back(
+			(right.argument + GiNaC::Pi * k).eval());
+		break;
+	case AtomKind::Cosh:
+		branches.push_back(right.argument);
+		branches.push_back((-right.argument).eval());
+		break;
+	default:
+		branches.push_back(right.argument);
+		break;
+	}
+
+	for (const GiNaC::ex & branch : branches) {
+		SolutionSet part{variable, {}, {}};
+		if (solveCore(left.argument, branch, variable, part)
+		    == CoreStatus::Unsupported)
+			return CoreStatus::Unsupported;
+		if (!filterDomain(part, left, right, variable))
+			return CoreStatus::Unsupported;
+		appendSolutions(out, part);
+	}
+	return CoreStatus::Solved;
+}
+
+bool solveLinear(const GiNaC::ex & difference,
+                 const GiNaC::symbol & variable, SolutionSet & out) {
+	const GiNaC::ex coefficient = difference.coeff(variable, 1);
+	const GiNaC::ex constant = difference.subs(variable == 0);
+	if (hasParameter(coefficient))
+		return false;
+	if (coefficient.is_zero())
+		return false;
+
+	const GiNaC::ex value = (-constant / coefficient).eval();
+	if (!hasParameter(value)) {
+		if (std::isnan(realApprox(value)))
+			return true; // Complex candidate: no real solution.
+		out.solutions.push_back(value);
+		return true;
+	}
+
+	const GiNaC::ex k = parameterSymbol();
+	const GiNaC::ex base = value.subs(k == 0).eval();
+	const GiNaC::ex step = value.diff(parameterSymbol()).eval();
+	if (hasParameter(base) || hasParameter(step))
+		return false;
+	if (std::isnan(realApprox(base)) || std::isnan(realApprox(step)))
+		return true;
+	if (!(value - (base + step * k)).expand().is_zero())
+		return false;
+
+	if (step.is_zero()) {
+		out.solutions.push_back(base);
+		return true;
+	}
+	out.families.push_back(SolutionFamily{base, step});
+	return true;
+}
+
+CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+                     const GiNaC::symbol & variable, SolutionSet & out) {
+	const GiNaC::ex difference = (lhs - rhs).expand();
+	if (difference.is_zero())
+		return CoreStatus::Unsupported;
+
+	if (difference.is_polynomial(variable)) {
+		const int degree = difference.degree(variable);
+		if (degree == 0)
+			return hasParameter(difference) ? CoreStatus::Unsupported
+			                                : CoreStatus::Solved;
+		if (degree == 1) {
+			return solveLinear(difference, variable, out)
+				? CoreStatus::Solved
+				: CoreStatus::Unsupported;
+		}
+		if (hasParameter(difference))
+			return CoreStatus::Unsupported;
+
+		Polynomial info;
+		if (!extractPolynomial(difference, variable, info))
+			return CoreStatus::Unsupported;
+
+		std::vector<GiNaC::ex> roots;
+		if (!solvePurePower(info, roots)
+		    && !solveByFactoring(difference, variable, roots))
+			return CoreStatus::Unsupported;
+		sortAndDeduplicate(roots);
+		out.solutions = roots;
+		return CoreStatus::Solved;
+	}
+
+	Atom left;
+	Atom right;
+	const bool leftAtom = detectAtom(lhs, left);
+	const bool rightAtom = detectAtom(rhs, right);
+	const bool lhsFree = !lhs.has(variable);
+	const bool rhsFree = !rhs.has(variable);
+
+	if (leftAtom && rhsFree)
+		return invertBranch(left, rhs, variable, out);
+	if (rightAtom && lhsFree)
+		return invertBranch(right, lhs, variable, out);
+	if (leftAtom && rightAtom && left.kind == right.kind)
+		return solveSameFunction(left, right, variable, out);
+	return CoreStatus::Unsupported;
+}
+
+bool sameFamily(const SolutionFamily & a, const SolutionFamily & b) {
+	return a.base.is_equal(b.base) && a.step.is_equal(b.step);
+}
+
+void deduplicateFamilies(std::vector<SolutionFamily> & families) {
+	std::vector<SolutionFamily> unique;
+	for (const SolutionFamily & family : families) {
+		bool duplicate = false;
+		for (const SolutionFamily & existing : unique) {
+			if (sameFamily(existing, family)) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (!duplicate)
+			unique.push_back(family);
+	}
+	families.swap(unique);
+}
+
+// Two cosets of the same step merge into one family only when their bases
+// differ by half a step (or by a whole step, in which case they are equal).
+bool mergeFamilyPair(std::vector<SolutionFamily> & families) {
+	for (std::size_t i = 0; i < families.size(); ++i) {
+		for (std::size_t j = i + 1; j < families.size(); ++j) {
+			if (!families[i].step.is_equal(families[j].step))
+				continue;
+			const GiNaC::ex ratio
+				= ((families[j].base - families[i].base)
+				   / families[i].step).eval();
+			GiNaC::numeric value;
+			if (!rationalNumeric(ratio, value))
+				continue;
+			if (value.is_integer()) {
+				families.erase(families.begin()
+				               + static_cast<std::ptrdiff_t>(j));
+				return true;
+			}
+			// A non-integer rational is half-integer exactly when twice
+			// its value is an integer.
+			const GiNaC::numeric doubled = value * 2;
+			if (doubled.is_integer() && !value.is_integer()) {
+				families[i].step
+					= (families[i].step / 2).eval();
+				families.erase(families.begin()
+				               + static_cast<std::ptrdiff_t>(j));
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool removeSubsetFamily(std::vector<SolutionFamily> & families) {
+	for (std::size_t i = 0; i < families.size(); ++i) {
+		for (std::size_t j = 0; j < families.size(); ++j) {
+			if (i == j)
+				continue;
+			const GiNaC::ex ratio
+				= (families[i].step / families[j].step).eval();
+			GiNaC::numeric stepRatio;
+			if (!rationalNumeric(ratio, stepRatio)
+			    || !stepRatio.is_integer()
+			    || !stepRatio.is_positive())
+				continue;
+			const GiNaC::ex offset
+				= ((families[i].base - families[j].base)
+				   / families[j].step).eval();
+			GiNaC::numeric offsetValue;
+			if (!rationalNumeric(offset, offsetValue)
+			    || !offsetValue.is_integer())
+				continue;
+			families.erase(families.begin()
+			               + static_cast<std::ptrdiff_t>(i));
+			return true;
+		}
+	}
+	return false;
+}
+
+void normalizeFamilies(std::vector<SolutionFamily> & families) {
+	for (SolutionFamily & family : families) {
+		if (realApprox(family.step) < 0)
+			family.step = (-family.step).eval();
+	}
+
+	deduplicateFamilies(families);
+	while (mergeFamilyPair(families)) {
+	}
+	while (removeSubsetFamily(families)) {
+	}
+
+	std::stable_sort(families.begin(), families.end(),
+		[](const SolutionFamily & a, const SolutionFamily & b) {
+			const double aBase = realApprox(a.base);
+			const double bBase = realApprox(b.base);
+			if (aBase != bBase)
+				return aBase < bBase;
+			return realApprox(a.step) < realApprox(b.step);
+		});
+}
+
+void normalizeSolutionSet(SolutionSet & set) {
+	sortAndDeduplicate(set.solutions);
+	normalizeFamilies(set.families);
+}
+
 EquationResult solveUnivariate(const GiNaC::ex & lhs,
                              const GiNaC::ex & rhs,
                              const GiNaC::symbol & variable) {
@@ -390,21 +1056,15 @@ EquationResult solveUnivariate(const GiNaC::ex & lhs,
 	if (polynomial.is_zero())
 		return Identity{};
 
-	Polynomial info;
-	if (!extractPolynomial(polynomial, variable, info))
-		return Relation{lhs, rhs};
-	if (info.degree == 0)
-		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
-
-	std::vector<GiNaC::ex> roots;
-	if (!solvePurePower(info, roots)
-	    && !solveByFactoring(polynomial, variable, roots))
+	SolutionSet solutions{variable, {}, {}};
+	if (solveCore(lhs, rhs, variable, solutions)
+	    == CoreStatus::Unsupported)
 		return Relation{lhs, rhs};
 
-	sortAndDeduplicate(roots);
-	if (roots.empty())
+	normalizeSolutionSet(solutions);
+	if (solutions.solutions.empty() && solutions.families.empty())
 		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
-	return SolutionSet{variable, roots};
+	return solutions;
 }
 
 void printSides(std::ostream & out, const GiNaC::ex & lhs, const GiNaC::ex & rhs) {
@@ -454,7 +1114,62 @@ void printSolutionPower(std::ostream & out, const GiNaC::ex & value) {
 	out << '}';
 }
 
+// Prints a rational multiple of pi such as \pi/6 or 5\pi/6. Returns false when
+// the value is not of that shape.
+bool printPiMultiple(std::ostream & out, const GiNaC::ex & value) {
+	if (value.is_equal(GiNaC::Pi)) {
+		out << "\\pi";
+		return true;
+	}
+	if (!GiNaC::is_a<GiNaC::mul>(value))
+		return false;
+
+	GiNaC::ex coefficient(1);
+	bool hasPi = false;
+	for (std::size_t i = 0; i < value.nops(); ++i) {
+		const GiNaC::ex & factor = value.op(i);
+		if (factor.is_equal(GiNaC::Pi) && !hasPi) {
+			hasPi = true;
+			continue;
+		}
+		if (GiNaC::is_a<GiNaC::numeric>(factor)) {
+			coefficient *= factor;
+			continue;
+		}
+		return false;
+	}
+	if (!hasPi)
+		return false;
+
+	GiNaC::numeric number;
+	if (!rationalNumeric(coefficient, number))
+		return false;
+
+	const bool negative = number.is_negative();
+	if (negative) {
+		number = -number;
+		out << '-';
+	}
+	if (number.is_equal(1)) {
+		out << "\\pi";
+		return true;
+	}
+	if (number.is_integer()) {
+		out << number << "\\pi";
+		return true;
+	}
+	if (number.numer().is_equal(1)) {
+		out << "\\pi/" << number.denom();
+		return true;
+	}
+	out << number.numer() << "\\pi/" << number.denom();
+	return true;
+}
+
 void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
+	if (printPiMultiple(out, value))
+		return;
+
 	std::size_t count = value.nops();
 	GiNaC::ex coefficient(1);
 	bool hasCoefficient = false;
@@ -505,7 +1220,7 @@ void printSolutionSum(std::ostream & out, const GiNaC::ex & value) {
 			if (negative)
 				out << '-';
 		} else {
-			out << (negative ? '-' : '+');
+			out << (negative ? " - " : " + ");
 		}
 		printSolutionValue(out, negative ? -term : term);
 	}
@@ -522,7 +1237,83 @@ bool isNegativeSolutionValue(const GiNaC::ex & value) {
 	return false;
 }
 
+void printParameterCoefficient(std::ostream & out,
+                               GiNaC::numeric coefficient, bool withPi) {
+	const bool negative = coefficient.is_negative();
+	if (negative) {
+		coefficient = -coefficient;
+		out << '-';
+	}
+
+	if (withPi) {
+		if (coefficient.is_equal(1)) {
+			out << "k\\pi";
+			return;
+		}
+		if (coefficient.is_integer()) {
+			out << coefficient << "k\\pi";
+			return;
+		}
+		if (!coefficient.numer().is_equal(1))
+			out << coefficient.numer();
+		out << "k\\pi/" << coefficient.denom();
+		return;
+	}
+
+	if (coefficient.is_equal(1)) {
+		out << 'k';
+		return;
+	}
+	if (coefficient.is_integer()) {
+		out << coefficient << 'k';
+		return;
+	}
+	if (!coefficient.numer().is_equal(1))
+		out << coefficient.numer();
+	out << "k/" << coefficient.denom();
+}
+
+// Prints the step coefficient times the reserved integer parameter.
+void printFamilyStep(std::ostream & out, const GiNaC::ex & step) {
+	GiNaC::numeric coefficient;
+	const GiNaC::ex piRatio = (step / GiNaC::Pi).eval();
+	if (rationalNumeric(piRatio, coefficient)) {
+		printParameterCoefficient(out, coefficient, true);
+		return;
+	}
+	if (rationalNumeric(step, coefficient)) {
+		printParameterCoefficient(out, coefficient, false);
+		return;
+	}
+
+	const bool parenthesize = solutionValueNeedsParens(step);
+	if (parenthesize)
+		out << '(';
+	printSolutionValue(out, step);
+	if (parenthesize)
+		out << ')';
+	out << 'k';
+}
+
+void printFamily(std::ostream & out, const SolutionSet & set,
+                 const SolutionFamily & family) {
+	printExpression(out, set.variable);
+	out << " = ";
+	if (!family.base.is_zero()) {
+		const bool negative = isNegativeSolutionValue(family.base);
+		if (negative)
+			out << '-';
+		printSolutionValue(out, negative ? -family.base : family.base);
+		out << " + ";
+	}
+	printFamilyStep(out, family.step);
+}
+
 void printSolutionValue(std::ostream & out, const GiNaC::ex & value) {
+	if (value.is_equal(GiNaC::Pi)) {
+		out << "\\pi";
+		return;
+	}
 	if (GiNaC::is_a<GiNaC::power>(value)) {
 		printSolutionPower(out, value);
 		return;
@@ -587,12 +1378,22 @@ void printEquationResult(std::ostream & out, const EquationResult & result) {
 		return;
 	}
 	if (const auto * solutionSet = std::get_if<SolutionSet>(&result)) {
-		for (std::size_t i = 0; i < solutionSet->solutions.size(); ++i) {
-			if (i > 0)
+		bool first = true;
+		for (const GiNaC::ex & solution : solutionSet->solutions) {
+			if (!first)
 				out << " or ";
 			printExpression(out, solutionSet->variable);
 			out << '=';
-			printSolutionValue(out, solutionSet->solutions[i]);
+			printSolutionValue(out, solution);
+			first = false;
 		}
+		for (const SolutionFamily & family : solutionSet->families) {
+			if (!first)
+				out << " or ";
+			printFamily(out, *solutionSet, family);
+			first = false;
+		}
+		if (!solutionSet->families.empty())
+			out << ", k \\in \\mathbb{Z}";
 	}
 }

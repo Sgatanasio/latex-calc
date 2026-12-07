@@ -1,0 +1,7 @@
+% Cross-function and transcendental-polynomial mixes remain relations
+\sin(x)=\cos(x);
+\ln(x)=x-1;
+\e^x=x;
+\sin(x)=x;
+\exp(x)=x;
+\ln(x)=\sin(x);

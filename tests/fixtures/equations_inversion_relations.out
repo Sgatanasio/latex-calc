@@ -1,0 +1,6 @@
+sin(x)=cos(x)
+log(x)=x-1
+exp(1)^x=x
+sin(x)=x
+exp(x)=x
+log(x)=sin(x)
