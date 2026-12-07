@@ -541,6 +541,159 @@ bool solveBySingleRadical(const GiNaC::ex & lhs,
 	return true;
 }
 
+// Reads a term as coefficient * base^exponent, where the base is a positive
+// numeric constant other than one and the exponent contains the variable.
+bool extractExponentialTerm(const GiNaC::ex & term,
+                            const GiNaC::symbol & variable,
+                            GiNaC::ex & coefficient,
+                            GiNaC::numeric & base,
+                            GiNaC::ex & exponent) {
+	coefficient = GiNaC::ex(1);
+	GiNaC::ex power;
+	bool foundPower = false;
+
+	if (GiNaC::is_a<GiNaC::power>(term)) {
+		power = term;
+		foundPower = true;
+	} else if (GiNaC::is_a<GiNaC::mul>(term)) {
+		for (std::size_t i = 0; i < term.nops(); ++i) {
+			const GiNaC::ex & factor = term.op(i);
+			if (factor.has(variable)) {
+				if (foundPower || !GiNaC::is_a<GiNaC::power>(factor))
+					return false;
+				power = factor;
+				foundPower = true;
+			} else {
+				if (!GiNaC::is_a<GiNaC::numeric>(factor))
+					return false;
+				coefficient *= factor;
+			}
+		}
+	}
+
+	if (!foundPower || !GiNaC::is_a<GiNaC::power>(power))
+		return false;
+	if (!power.op(1).has(variable))
+		return false;
+	if (!GiNaC::is_a<GiNaC::numeric>(power.op(0)))
+		return false;
+
+	const GiNaC::numeric candidate
+		= GiNaC::ex_to<GiNaC::numeric>(power.op(0));
+	if (!candidate.is_rational() || !candidate.is_positive()
+	    || candidate.is_equal(GiNaC::numeric(1)))
+		return false;
+
+	base = candidate;
+	exponent = power.op(1);
+	return true;
+}
+
+// Finds the exact integer n with base^n == value for positive rational values
+// and a base other than one. Searching by repeated exact multiplication keeps
+// the result an integer without any floating-point approximation.
+bool integerPowerExponent(const GiNaC::numeric & base,
+                          const GiNaC::numeric & value,
+                          int & exponent) {
+	if (!base.is_rational() || !value.is_rational()
+	    || !base.is_positive() || !value.is_positive())
+		return false;
+
+	const GiNaC::numeric one(1);
+	if (value.is_equal(one)) {
+		exponent = 0;
+		return true;
+	}
+
+	const bool forward
+		= (base.compare(one) > 0) == (value.compare(one) > 0);
+	const GiNaC::numeric step
+		= base.compare(one) > 0 ? base : one / base;
+	const GiNaC::numeric target
+		= value.compare(one) > 0 ? value : one / value;
+
+	GiNaC::numeric current(one);
+	const int limit = 10000;
+	for (int magnitude = 1; magnitude <= limit; ++magnitude) {
+		current = current * step;
+		if (current.is_equal(target)) {
+			exponent = forward ? magnitude : -magnitude;
+			return true;
+		}
+		if (current.compare(target) > 0)
+			return false;
+	}
+	return false;
+}
+
+// Solves a^x = c and a^(linear in x) = c for a positive numeric base other
+// than one. A non-positive c has no real solution, and a non-linear exponent
+// is left to the caller as an unsolved relation.
+bool solveConstantBaseExponential(const GiNaC::ex & lhs,
+                                  const GiNaC::ex & rhs,
+                                  const GiNaC::symbol & variable,
+                                  std::vector<GiNaC::ex> & roots) {
+	const GiNaC::ex difference = GiNaC::expand(lhs - rhs);
+
+	bool foundExponential = false;
+	GiNaC::ex coefficient(1);
+	GiNaC::numeric base;
+	GiNaC::ex exponent;
+	GiNaC::ex constant(0);
+
+	for (const GiNaC::ex & term : additiveTerms(difference)) {
+		if (!term.has(variable)) {
+			if (!GiNaC::is_a<GiNaC::numeric>(term))
+				return false;
+			constant += term;
+			continue;
+		}
+
+		GiNaC::ex termCoefficient;
+		GiNaC::numeric termBase;
+		GiNaC::ex termExponent;
+		if (!extractExponentialTerm(term, variable, termCoefficient,
+		                            termBase, termExponent))
+			return false;
+		if (foundExponential)
+			return false;
+
+		foundExponential = true;
+		coefficient = termCoefficient;
+		base = termBase;
+		exponent = termExponent;
+	}
+
+	if (!foundExponential)
+		return false;
+
+	Polynomial exponentPolynomial;
+	if (!extractPolynomial(exponent, variable, exponentPolynomial)
+	    || exponentPolynomial.degree != 1)
+		return false;
+
+	const GiNaC::ex target = (-constant / coefficient).eval();
+	GiNaC::numeric targetValue;
+	if (!rationalNumeric(target, targetValue))
+		return false;
+	if (!targetValue.is_positive()) {
+		roots.clear();
+		return true;
+	}
+
+	GiNaC::ex logarithm;
+	int integerExponent = 0;
+	if (integerPowerExponent(base, targetValue, integerExponent))
+		logarithm = GiNaC::ex(integerExponent);
+	else
+		logarithm = GiNaC::log(target) / GiNaC::log(GiNaC::ex(base));
+
+	const GiNaC::ex root = ((logarithm - exponentPolynomial.coefficients[0])
+	                        / exponentPolynomial.coefficients[1]).eval();
+	roots.push_back(root);
+	return true;
+}
+
 // Extracts the numeric coefficient of a single expanded term by setting every
 // free variable to one. Returns false when the coefficient is not rational.
 bool numericCoefficient(const GiNaC::ex & term,
@@ -672,7 +825,8 @@ EquationResult solveUnivariate(const GiNaC::ex & lhs,
 		    && !solveByFactoring(polynomial, variable, roots))
 			return Relation{lhs, rhs};
 	} else if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
-	           && !solveBySingleRadical(lhs, rhs, variable, roots)) {
+	           && !solveBySingleRadical(lhs, rhs, variable, roots)
+	           && !solveConstantBaseExponential(lhs, rhs, variable, roots)) {
 		return Relation{lhs, rhs};
 	}
 
@@ -729,6 +883,26 @@ void printSolutionPower(std::ostream & out, const GiNaC::ex & value) {
 	out << '}';
 }
 
+// True when a product factor is a power with a negative numeric exponent, such
+// as log(3)^(-1). Those factors are printed as a division instead of a
+// negative power.
+bool isNegativePowerFactor(const GiNaC::ex & factor) {
+	if (!GiNaC::is_a<GiNaC::power>(factor))
+		return false;
+	if (!GiNaC::is_a<GiNaC::numeric>(factor.op(1)))
+		return false;
+	return GiNaC::ex_to<GiNaC::numeric>(factor.op(1)).is_negative();
+}
+
+void printSolutionFactor(std::ostream & out, const GiNaC::ex & factor) {
+	const bool parenthesize = GiNaC::is_a<GiNaC::add>(factor);
+	if (parenthesize)
+		out << '(';
+	printSolutionValue(out, factor);
+	if (parenthesize)
+		out << ')';
+}
+
 void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 	std::size_t count = value.nops();
 	GiNaC::ex coefficient(1);
@@ -746,6 +920,17 @@ void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 	if (negative)
 		coefficient = -coefficient;
 
+	std::vector<GiNaC::ex> numerator;
+	std::vector<GiNaC::ex> denominator;
+	for (std::size_t i = 0; i < count; ++i) {
+		const GiNaC::ex & factor = value.op(i);
+		if (isNegativePowerFactor(factor))
+			denominator.push_back(
+				GiNaC::pow(factor.op(0), -factor.op(1)));
+		else
+			numerator.push_back(factor);
+	}
+
 	if (negative)
 		out << '-';
 
@@ -755,16 +940,22 @@ void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 		wrote = true;
 	}
 
-	for (std::size_t i = 0; i < count; ++i) {
+	for (const GiNaC::ex & factor : numerator) {
 		if (wrote)
 			out << '*';
-		const GiNaC::ex & factor = value.op(i);
-		const bool parenthesize = GiNaC::is_a<GiNaC::add>(factor);
-		if (parenthesize)
-			out << '(';
-		printSolutionValue(out, factor);
-		if (parenthesize)
-			out << ')';
+		printSolutionFactor(out, factor);
+		wrote = true;
+	}
+
+	if (!denominator.empty()) {
+		if (!wrote)
+			out << '1';
+		out << '/';
+		for (std::size_t i = 0; i < denominator.size(); ++i) {
+			if (i > 0)
+				out << '*';
+			printSolutionFactor(out, denominator[i]);
+		}
 		wrote = true;
 	}
 
