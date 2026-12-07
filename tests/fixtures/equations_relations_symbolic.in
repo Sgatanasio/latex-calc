@@ -1,0 +1,3 @@
+% Symbolic factors are never cancelled
+2x^2+2xy=2x;
+(x+y)x=2x;

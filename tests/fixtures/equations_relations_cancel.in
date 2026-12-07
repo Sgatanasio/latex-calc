@@ -1,0 +1,4 @@
+% Common additive terms are cancelled before canonical relation printing
+x+1=y+1;
+x+y+2=y+z+2;
+x+y=z+y;
