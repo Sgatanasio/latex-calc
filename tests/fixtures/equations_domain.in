@@ -1,0 +1,14 @@
+% Domain restrictions and exclusions (ticket 12 acceptance)
+(x^2-1)/(x-1)=x+1;
+1/x=1/x;
+\ln(x)=\ln(x);
+\sqrt{x}=\sqrt{x};
+\tan(x)=\tan(x);
+1/(x^2-1)=1/(x^2-1);
+\ln(\sin(x))=\ln(\sin(x));
+\sqrt{x-1}=\sqrt{x-1};
+\tan(2x)=\tan(2x);
+\ln(x)=\ln(x^2);
+\arcsin(x)=\arcsin(x);
+\ln(x^2-1)=\ln(x^2-1);
+\atanh(x)=\atanh(x);

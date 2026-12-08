@@ -37,14 +37,22 @@ struct Interval {
 	bool upperClosed = false;
 };
 
+// A value or Solution family removed from an otherwise complete Solution set.
+// A zero step removes only the single value `base`.
+struct Exclusion {
+	GiNaC::ex base;
+	GiNaC::ex step;
+};
+
 // Exact real solutions for a one-variable equation. An empty set is reported
 // as a Contradiction instead, so a SolutionSet always holds at least one
-// finite value, family, or interval.
+// finite value, family, interval, or Exclusion.
 struct SolutionSet {
 	GiNaC::symbol variable;
 	std::vector<GiNaC::ex> solutions;
 	std::vector<SolutionFamily> families;
 	std::vector<Interval> intervals;
+	std::vector<Exclusion> exclusions;
 };
 
 using EquationResult = std::variant<Identity, Contradiction, Relation, SolutionSet>;

@@ -40,6 +40,8 @@ std::vector<GiNaC::ex> filterUncancelled(const std::vector<GiNaC::ex> & terms,
 	return remaining;
 }
 
+bool hasDomainCondition(const GiNaC::ex & expression);
+
 void cancelCommonAdditiveTerms(GiNaC::ex & lhs, GiNaC::ex & rhs) {
 	const std::vector<GiNaC::ex> lhsTerms = additiveTerms(lhs);
 	const std::vector<GiNaC::ex> rhsTerms = additiveTerms(rhs);
@@ -47,6 +49,10 @@ void cancelCommonAdditiveTerms(GiNaC::ex & lhs, GiNaC::ex & rhs) {
 	std::vector<bool> rhsCancelled(rhsTerms.size(), false);
 
 	for (std::size_t i = 0; i < lhsTerms.size(); ++i) {
+		// A term that constrains the Domain must stay visible to the Domain
+		// analysis, even when it appears on both sides.
+		if (hasDomainCondition(lhsTerms[i]))
+			continue;
 		for (std::size_t j = 0; j < rhsTerms.size(); ++j) {
 			if (!rhsCancelled[j] && lhsTerms[i].is_equal(rhsTerms[j])) {
 				lhsCancelled[i] = true;
@@ -1372,6 +1378,9 @@ void appendSolutions(SolutionSet & target, const SolutionSet & source) {
 	target.intervals.insert(target.intervals.end(),
 	                        source.intervals.begin(),
 	                        source.intervals.end());
+	target.exclusions.insert(target.exclusions.end(),
+	                         source.exclusions.begin(),
+	                         source.exclusions.end());
 }
 
 CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
@@ -1384,7 +1393,7 @@ CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
 		return CoreStatus::Unsupported;
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}, {}};
+		SolutionSet part{variable, {}, {}, {}, {}};
 		if (solveCore(atom.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1527,7 +1536,7 @@ bool isClearlyNonnegative(const GiNaC::ex & expression) {
 bool realRootsOf(const GiNaC::ex & expression,
                  const GiNaC::symbol & variable,
                  std::vector<GiNaC::ex> & roots) {
-	SolutionSet part{variable, {}, {}, {}};
+	SolutionSet part{variable, {}, {}, {}, {}};
 	if (solveCore(expression, GiNaC::ex(0), variable, part)
 	    != CoreStatus::Solved)
 		return false;
@@ -1554,13 +1563,14 @@ bool conditionSignAt(const GiNaC::ex & condition,
 	}
 }
 
-// Fills `out` with the real values where `condition >= 0`. Returns false when
-// the sign cannot be decided exactly.
-bool nonnegativeSet(const GiNaC::ex & condition,
-                    const GiNaC::symbol & variable,
-                    std::vector<Interval> & out) {
+// Fills `out` with the real values where `condition` is positive (strict) or
+// non-negative. Returns false when the sign cannot be decided exactly.
+bool signSet(const GiNaC::ex & condition,
+             const GiNaC::symbol & variable,
+             bool strict,
+             std::vector<Interval> & out) {
 	out.clear();
-	if (condition.is_zero() || isClearlyNonnegative(condition)) {
+	if (!strict && (condition.is_zero() || isClearlyNonnegative(condition))) {
 		out.push_back(allRealsInterval());
 		return true;
 	}
@@ -1569,7 +1579,9 @@ bool nonnegativeSet(const GiNaC::ex & condition,
 		GiNaC::numeric number;
 		if (!numericRealValue(value, number))
 			return false;
-		if (!number.is_negative())
+		const bool holds = strict ? number.is_positive()
+		                          : !number.is_negative();
+		if (holds)
 			out.push_back(allRealsInterval());
 		return true;
 	}
@@ -1619,21 +1631,36 @@ bool nonnegativeSet(const GiNaC::ex & condition,
 	}
 
 	// A numerator root makes the condition zero and belongs to the set; a
-	// denominator root is a pole and does not.
-	for (const GiNaC::ex & boundary : boundaries) {
-		bool isPole = false;
-		for (const GiNaC::ex & root : denominatorRoots) {
-			if (root.is_equal(boundary)) {
-				isPole = true;
-				break;
+	// denominator root is a pole and does not. A strict condition excludes
+	// every boundary.
+	if (!strict) {
+		for (const GiNaC::ex & boundary : boundaries) {
+			bool isPole = false;
+			for (const GiNaC::ex & root : denominatorRoots) {
+				if (root.is_equal(boundary)) {
+					isPole = true;
+					break;
+				}
 			}
+			if (!isPole)
+				out.push_back(pointInterval(boundary));
 		}
-		if (!isPole)
-			out.push_back(pointInterval(boundary));
 	}
 
 	normalizeIntervalList(out);
 	return true;
+}
+
+bool nonnegativeSet(const GiNaC::ex & condition,
+                    const GiNaC::symbol & variable,
+                    std::vector<Interval> & out) {
+	return signSet(condition, variable, false, out);
+}
+
+bool positiveSet(const GiNaC::ex & condition,
+                 const GiNaC::symbol & variable,
+                 std::vector<Interval> & out) {
+	return signSet(condition, variable, true, out);
 }
 
 // Keeps only the part of a branch solution set where `condition >= 0`.
@@ -1705,7 +1732,7 @@ CoreStatus solveAbsoluteValue(const Atom & atom,
 	for (int i = 0; i < 2; ++i) {
 		if (identityBranch >= 0 && i != identityBranch)
 			continue;
-		SolutionSet part{variable, {}, {}, {}};
+		SolutionSet part{variable, {}, {}, {}, {}};
 		if (i == identityBranch) {
 			part.intervals.push_back(allRealsInterval());
 		} else if (solveCore(atom.argument, targets[i], variable, part)
@@ -1750,7 +1777,7 @@ CoreStatus solveSameFunction(const Atom & left, const Atom & right,
 	}
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}, {}};
+		SolutionSet part{variable, {}, {}, {}, {}};
 		if (solveCore(left.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1854,6 +1881,458 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 	if (leftAtom && rightAtom && left.kind == right.kind)
 		return solveSameFunction(left, right, variable, out);
 	return CoreStatus::Unsupported;
+}
+
+// ---------------------------------------------------------------------------
+// Domain analysis
+//
+// Every side of an equation constrains the values its free variable may take:
+// denominators must not vanish, logarithm arguments must be positive, even
+// roots need a non-negative radicand, inverse trigonometric arguments must lie
+// in their range, and tan excludes its poles. Each restriction is collected
+// independently and then intersected. A restriction that cannot be reduced to
+// a linear, quadratic, or factorable expression marks the whole Domain as too
+// complex, so no partial Domain is ever printed.
+// ---------------------------------------------------------------------------
+
+enum class DomainConditionKind { Nonzero, Positive, Nonnegative, TanPole };
+
+struct DomainCondition {
+	DomainConditionKind kind;
+	GiNaC::ex expression;
+};
+
+struct DomainInfo {
+	std::vector<Interval> allowed;
+	std::vector<Exclusion> exclusions;
+	bool tooComplex = false;
+};
+
+void collectDomainConditions(const GiNaC::ex & expression,
+                             std::vector<DomainCondition> & conditions) {
+	if (GiNaC::is_a<GiNaC::power>(expression)) {
+		const GiNaC::ex & base = expression.op(0);
+		const GiNaC::ex & exponent = expression.op(1);
+		if (GiNaC::is_a<GiNaC::numeric>(exponent)) {
+			const GiNaC::numeric & power
+				= GiNaC::ex_to<GiNaC::numeric>(exponent);
+			if (power.is_negative())
+				conditions.push_back(
+					{DomainConditionKind::Nonzero, base});
+			if (!power.is_integer() && power.is_rational()
+			    && power.denom().is_even())
+				conditions.push_back(
+					{DomainConditionKind::Nonnegative, base});
+			if (!power.is_integer() && !power.is_rational())
+				conditions.push_back(
+					{DomainConditionKind::Positive, base});
+		}
+	}
+
+	GiNaC::ex argument;
+	if (namedFunction(expression, "log", argument)) {
+		conditions.push_back({DomainConditionKind::Positive, argument});
+	} else if (namedFunction(expression, "tan", argument)) {
+		conditions.push_back({DomainConditionKind::TanPole, argument});
+	} else if (namedFunction(expression, "asin", argument)
+	           || namedFunction(expression, "acos", argument)) {
+		conditions.push_back(
+			{DomainConditionKind::Nonnegative, argument + 1});
+		conditions.push_back(
+			{DomainConditionKind::Nonnegative, 1 - argument});
+	} else if (namedFunction(expression, "acosh", argument)) {
+		conditions.push_back(
+			{DomainConditionKind::Nonnegative, argument - 1});
+	} else if (namedFunction(expression, "atanh", argument)) {
+		conditions.push_back(
+			{DomainConditionKind::Positive, argument + 1});
+		conditions.push_back(
+			{DomainConditionKind::Positive, 1 - argument});
+	}
+
+	for (std::size_t i = 0; i < expression.nops(); ++i)
+		collectDomainConditions(expression.op(i), conditions);
+}
+
+// True when a term constrains its variable's Domain (a constant restriction
+// such as sqrt(2) >= 0 does not).
+bool hasDomainCondition(const GiNaC::ex & expression) {
+	std::vector<DomainCondition> conditions;
+	collectDomainConditions(expression, conditions);
+	for (const DomainCondition & condition : conditions) {
+		std::vector<GiNaC::symbol> symbols;
+		collectSymbols(condition.expression, symbols);
+		if (!symbols.empty())
+			return true;
+	}
+	return false;
+}
+
+// The complement of a normalized interval list, with the boundary inclusions
+// flipped. Used for non-zero conditions such as denominators.
+void complementIntervalList(const std::vector<Interval> & intervals,
+                            std::vector<Interval> & complement) {
+	complement.clear();
+	bool bounded = false;
+	GiNaC::ex value;
+	bool closed = false;
+
+	for (const Interval & interval : intervals) {
+		if (interval.hasLower) {
+			Interval piece;
+			piece.hasLower = bounded;
+			piece.lower = value;
+			piece.lowerClosed = closed;
+			piece.hasUpper = true;
+			piece.upper = interval.lower;
+			piece.upperClosed = !interval.lowerClosed;
+			if (!intervalIsEmpty(piece))
+				complement.push_back(piece);
+		}
+		if (!interval.hasUpper)
+			return;
+		bounded = true;
+		value = interval.upper;
+		closed = !interval.upperClosed;
+	}
+
+	Interval piece;
+	piece.hasLower = bounded;
+	piece.lower = value;
+	piece.lowerClosed = closed;
+	complement.push_back(piece);
+}
+
+void intersectIntervalLists(std::vector<Interval> & target,
+                            const std::vector<Interval> & other) {
+	std::vector<Interval> result;
+	for (const Interval & a : target) {
+		for (const Interval & b : other) {
+			Interval intersection;
+			if (intersectIntervals(a, b, intersection))
+				result.push_back(intersection);
+		}
+	}
+	normalizeIntervalList(result);
+	target.swap(result);
+}
+
+bool sameExclusion(const Exclusion & a, const Exclusion & b) {
+	return a.base.is_equal(b.base) && a.step.is_equal(b.step);
+}
+
+void normalizeExclusions(std::vector<Exclusion> & exclusions) {
+	for (Exclusion & exclusion : exclusions) {
+		if (!exclusion.step.is_zero() && realApprox(exclusion.step) < 0)
+			exclusion.step = (-exclusion.step).eval();
+	}
+
+	std::vector<Exclusion> unique;
+	for (const Exclusion & exclusion : exclusions) {
+		bool duplicate = false;
+		for (const Exclusion & existing : unique) {
+			if (sameExclusion(existing, exclusion)) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (!duplicate)
+			unique.push_back(exclusion);
+	}
+
+	std::stable_sort(unique.begin(), unique.end(),
+		[](const Exclusion & a, const Exclusion & b) {
+			const double aBase = realApprox(a.base);
+			const double bBase = realApprox(b.base);
+			if (aBase != bBase)
+				return aBase < bBase;
+			return realApprox(a.step) < realApprox(b.step);
+		});
+	exclusions.swap(unique);
+}
+
+bool allowedContains(const std::vector<Interval> & allowed,
+                     const GiNaC::ex & point) {
+	for (const Interval & interval : allowed) {
+		if (intervalContains(interval, point))
+			return true;
+	}
+	return false;
+}
+
+// Drops point Exclusions that the allowed region already leaves out. A family
+// Exclusion is kept because deciding whether it meets the region needs more
+// than the interval algebra.
+void dropIrrelevantExclusions(const std::vector<Interval> & allowed,
+                              std::vector<Exclusion> & exclusions) {
+	std::vector<Exclusion> kept;
+	for (const Exclusion & exclusion : exclusions) {
+		if (exclusion.step.is_zero()
+		    && !allowedContains(allowed, exclusion.base))
+			continue;
+		kept.push_back(exclusion);
+	}
+	exclusions.swap(kept);
+}
+
+// A point Exclusion sitting exactly on a closed end of the allowed region
+// simply opens that end, so x >= 0 and x != 0 becomes x > 0.
+void absorbBoundaryExclusions(std::vector<Interval> & allowed,
+                              std::vector<Exclusion> & exclusions) {
+	std::vector<Exclusion> kept;
+	for (const Exclusion & exclusion : exclusions) {
+		if (!exclusion.step.is_zero()) {
+			kept.push_back(exclusion);
+			continue;
+		}
+		bool absorbed = false;
+		for (Interval & interval : allowed) {
+			if (interval.hasLower && interval.lowerClosed
+			    && interval.lower.is_equal(exclusion.base)) {
+				interval.lowerClosed = false;
+				absorbed = true;
+			}
+			if (interval.hasUpper && interval.upperClosed
+			    && interval.upper.is_equal(exclusion.base)) {
+				interval.upperClosed = false;
+				absorbed = true;
+			}
+		}
+		if (!absorbed)
+			kept.push_back(exclusion);
+	}
+	exclusions.swap(kept);
+	normalizeIntervalList(allowed);
+}
+
+// The values where `expression` is non-zero: the complement of its zero set.
+bool nonzeroSet(const GiNaC::ex & expression,
+                const GiNaC::symbol & variable,
+                std::vector<Interval> & allowed,
+                std::vector<Exclusion> & exclusions) {
+	allowed.clear();
+	exclusions.clear();
+
+	if (!expression.has(variable)) {
+		const double value = realApprox(expression);
+		if (std::isnan(value))
+			return false;
+		if (value != 0)
+			allowed.push_back(allRealsInterval());
+		return true;
+	}
+
+	SolutionSet zeroSet{variable, {}, {}, {}, {}};
+	if (solveCore(expression, GiNaC::ex(0), variable, zeroSet)
+	    != CoreStatus::Solved)
+		return false;
+
+	if (zeroSet.intervals.empty())
+		allowed.push_back(allRealsInterval());
+	else
+		complementIntervalList(zeroSet.intervals, allowed);
+
+	for (const GiNaC::ex & solution : zeroSet.solutions)
+		exclusions.push_back(Exclusion{solution, GiNaC::ex(0)});
+	for (const SolutionFamily & family : zeroSet.families)
+		exclusions.push_back(Exclusion{family.base, family.step});
+	return true;
+}
+
+// tan(argument) is undefined exactly when argument = pi/2 + k*pi. A linear
+// argument turns those poles into a Solution family Exclusion; anything else
+// is too complex to characterize.
+bool tanPoleExclusions(const GiNaC::ex & argument,
+                       const GiNaC::symbol & variable,
+                       std::vector<Interval> & allowed,
+                       std::vector<Exclusion> & exclusions) {
+	allowed.clear();
+	exclusions.clear();
+	allowed.push_back(allRealsInterval());
+
+	if (!argument.has(variable)) {
+		const double cosine = realApprox(GiNaC::cos(argument).eval());
+		if (std::isnan(cosine))
+			return false;
+		if (std::abs(cosine) < 1e-12)
+			allowed.clear();
+		return true;
+	}
+
+	if (!argument.is_polynomial(variable)
+	    || argument.degree(variable) > 1)
+		return false;
+
+	const GiNaC::ex coefficient = argument.coeff(variable, 1);
+	if (!GiNaC::is_a<GiNaC::numeric>(coefficient))
+		return false;
+	const GiNaC::numeric & slope
+		= GiNaC::ex_to<GiNaC::numeric>(coefficient);
+	if (!slope.is_real() || slope.is_zero())
+		return false;
+
+	const GiNaC::ex constant = (argument - coefficient * variable).eval();
+	exclusions.push_back(Exclusion{
+		((GiNaC::Pi / 2 - constant) / coefficient).eval(),
+		(GiNaC::Pi / coefficient).eval()});
+	return true;
+}
+
+DomainInfo analyzeDomain(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+                         const GiNaC::symbol & variable) {
+	std::vector<DomainCondition> conditions;
+	collectDomainConditions(lhs, conditions);
+	collectDomainConditions(rhs, conditions);
+
+	DomainInfo info;
+	info.allowed.push_back(allRealsInterval());
+
+	for (const DomainCondition & condition : conditions) {
+		std::vector<Interval> allowed;
+		std::vector<Exclusion> exclusions;
+		bool characterized = false;
+
+		switch (condition.kind) {
+		case DomainConditionKind::Nonzero:
+			characterized = nonzeroSet(condition.expression, variable,
+			                           allowed, exclusions);
+			break;
+		case DomainConditionKind::Positive:
+			characterized = positiveSet(condition.expression, variable,
+			                            allowed);
+			break;
+		case DomainConditionKind::Nonnegative:
+			characterized = nonnegativeSet(condition.expression, variable,
+			                               allowed);
+			break;
+		case DomainConditionKind::TanPole:
+			characterized = tanPoleExclusions(condition.expression, variable,
+			                                  allowed, exclusions);
+			break;
+		}
+
+		if (!characterized) {
+			info.tooComplex = true;
+			return info;
+		}
+
+		intersectIntervalLists(info.allowed, allowed);
+		info.exclusions.insert(info.exclusions.end(),
+		                       exclusions.begin(), exclusions.end());
+		if (info.allowed.empty())
+			break;
+	}
+
+	normalizeExclusions(info.exclusions);
+	dropIrrelevantExclusions(info.allowed, info.exclusions);
+	absorbBoundaryExclusions(info.allowed, info.exclusions);
+	return info;
+}
+
+// The result of an equation that holds everywhere on its Domain: report the
+// Domain itself, or the canonical Identity when the Domain is unconstrained or
+// too complex to characterize.
+EquationResult domainOnlyResult(const DomainInfo & domain,
+                                const GiNaC::symbol & variable) {
+	if (domain.tooComplex)
+		return Identity{};
+	if (domain.allowed.empty())
+		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
+
+	SolutionSet set{variable, {}, {}, {}, {}};
+	const bool allReals = domain.allowed.size() == 1
+		&& isAllReals(domain.allowed[0]);
+	if (!allReals)
+		set.intervals = domain.allowed;
+	set.exclusions = domain.exclusions;
+	if (allReals && set.exclusions.empty())
+		return Identity{};
+	return set;
+}
+
+bool cancelsToZero(const GiNaC::ex & difference) {
+	try {
+		return difference.normal().is_zero();
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
+bool valueIsExcluded(const std::vector<Exclusion> & exclusions,
+                     const GiNaC::ex & value) {
+	for (const Exclusion & exclusion : exclusions) {
+		if (exclusion.step.is_zero()) {
+			if (exclusion.base.is_equal(value))
+				return true;
+			continue;
+		}
+		const GiNaC::ex ratio
+			= ((value - exclusion.base) / exclusion.step).eval();
+		GiNaC::numeric number;
+		if (rationalNumeric(ratio, number) && number.is_integer())
+			return true;
+	}
+	return false;
+}
+
+bool familyIsExcluded(const std::vector<Exclusion> & exclusions,
+                      const SolutionFamily & family) {
+	for (const Exclusion & exclusion : exclusions) {
+		if (exclusion.step.is_zero())
+			continue;
+		const GiNaC::ex stepRatio
+			= (family.step / exclusion.step).eval();
+		GiNaC::numeric ratio;
+		if (!rationalNumeric(stepRatio, ratio) || !ratio.is_integer()
+		    || !ratio.is_positive())
+			continue;
+		const GiNaC::ex offset
+			= ((family.base - exclusion.base) / exclusion.step).eval();
+		GiNaC::numeric offsetValue;
+		if (rationalNumeric(offset, offsetValue)
+		    && offsetValue.is_integer())
+			return true;
+	}
+	return false;
+}
+
+// Intersects a solved set with its Domain: points outside the allowed region
+// or removed by an Exclusion disappear, families wholly inside an excluded
+// family disappear, and intervals are cut to the allowed region.
+void restrictSolutionSetToDomain(SolutionSet & set,
+                                 const DomainInfo & domain) {
+	const bool allReals = domain.allowed.size() == 1
+		&& isAllReals(domain.allowed[0]);
+
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : set.solutions) {
+		if (!allowedContains(domain.allowed, solution))
+			continue;
+		if (valueIsExcluded(domain.exclusions, solution))
+			continue;
+		kept.push_back(solution);
+	}
+	set.solutions.swap(kept);
+
+	std::vector<SolutionFamily> families;
+	for (const SolutionFamily & family : set.families) {
+		if (!familyIsExcluded(domain.exclusions, family))
+			families.push_back(family);
+	}
+	set.families.swap(families);
+
+	if (allReals)
+		return;
+
+	std::vector<Interval> restricted;
+	for (const Interval & interval : set.intervals) {
+		for (const Interval & allowed : domain.allowed) {
+			Interval intersection;
+			if (intersectIntervals(interval, allowed, intersection))
+				restricted.push_back(intersection);
+		}
+	}
+	set.intervals.swap(restricted);
 }
 
 bool sameFamily(const SolutionFamily & a, const SolutionFamily & b) {
@@ -2020,6 +2499,7 @@ void normalizeSolutionSet(SolutionSet & set) {
 	sortAndDeduplicate(set.solutions);
 	normalizeFamilies(set.families);
 	normalizeIntervalsAndPoints(set);
+	normalizeExclusions(set.exclusions);
 }
 
 EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
@@ -2027,11 +2507,12 @@ EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
                              const GiNaC::symbol & variable) {
 	const GiNaC::ex lhs = rewriteRealSquareRoots(rawLhs);
 	const GiNaC::ex rhs = rewriteRealSquareRoots(rawRhs);
+	const DomainInfo domain = analyzeDomain(lhs, rhs, variable);
 	const GiNaC::ex polynomial = (lhs - rhs).expand();
-	if (polynomial.is_zero())
-		return Identity{};
+	if (polynomial.is_zero() || cancelsToZero(lhs - rhs))
+		return domainOnlyResult(domain, variable);
 
-	SolutionSet solutions{variable, {}, {}, {}};
+	SolutionSet solutions{variable, {}, {}, {}, {}};
 	if (solveCore(lhs, rhs, variable, solutions) == CoreStatus::Unsupported) {
 		std::vector<GiNaC::ex> roots;
 		if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
@@ -2041,13 +2522,16 @@ EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
 		solutions.solutions = roots;
 	}
 
+	if (!domain.tooComplex)
+		restrictSolutionSetToDomain(solutions, domain);
+
 	normalizeSolutionSet(solutions);
 	for (const Interval & interval : solutions.intervals) {
-		if (isAllReals(interval))
+		if (isAllReals(interval) && solutions.exclusions.empty())
 			return Identity{};
 	}
 	if (solutions.solutions.empty() && solutions.families.empty()
-	    && solutions.intervals.empty())
+	    && solutions.intervals.empty() && solutions.exclusions.empty())
 		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
 	return solutions;
 }
@@ -2317,18 +2801,38 @@ void printFamilyStep(std::ostream & out, const GiNaC::ex & step) {
 	out << 'k';
 }
 
+void printFamilyValue(std::ostream & out, const GiNaC::ex & base,
+                      const GiNaC::ex & step) {
+	if (!base.is_zero()) {
+		const bool negative = isNegativeSolutionValue(base);
+		if (negative)
+			out << '-';
+		printSolutionValue(out, negative ? -base : base);
+		out << " + ";
+	}
+	printFamilyStep(out, step);
+}
+
 void printFamily(std::ostream & out, const SolutionSet & set,
                  const SolutionFamily & family) {
 	printExpression(out, set.variable);
 	out << " = ";
-	if (!family.base.is_zero()) {
-		const bool negative = isNegativeSolutionValue(family.base);
+	printFamilyValue(out, family.base, family.step);
+}
+
+void printExclusion(std::ostream & out, const SolutionSet & set,
+                    const Exclusion & exclusion) {
+	printExpression(out, set.variable);
+	out << " \\ne ";
+	if (exclusion.step.is_zero()) {
+		const bool negative = isNegativeSolutionValue(exclusion.base);
 		if (negative)
 			out << '-';
-		printSolutionValue(out, negative ? -family.base : family.base);
-		out << " + ";
+		printSolutionValue(out,
+		                   negative ? -exclusion.base : exclusion.base);
+		return;
 	}
-	printFamilyStep(out, family.step);
+	printFamilyValue(out, exclusion.base, exclusion.step);
 }
 
 void printSolutionValue(std::ostream & out, const GiNaC::ex & value) {
@@ -2446,7 +2950,21 @@ void printEquationResult(std::ostream & out, const EquationResult & result) {
 			separate();
 			printFamily(out, *solutionSet, family);
 		}
-		if (!solutionSet->families.empty())
+		if (!solutionSet->exclusions.empty()) {
+			if (!first)
+				out << " and ";
+			bool firstExclusion = true;
+			for (const Exclusion & exclusion : solutionSet->exclusions) {
+				if (!firstExclusion)
+					out << " and ";
+				printExclusion(out, *solutionSet, exclusion);
+				firstExclusion = false;
+			}
+		}
+		bool hasFamily = !solutionSet->families.empty();
+		for (const Exclusion & exclusion : solutionSet->exclusions)
+			hasFamily = hasFamily || !exclusion.step.is_zero();
+		if (hasFamily)
 			out << ", k \\in \\mathbb{Z}";
 	}
 }
