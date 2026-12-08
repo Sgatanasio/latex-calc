@@ -1,0 +1,9 @@
+% floor, ceil, and round stay exact; round is half away from zero
+\floor(1/2);
+\floor(-1/2);
+\ceil(1/2);
+\ceil(-1/2);
+\round(1/2);
+\round(-1/2);
+\round(5/2);
+\round(-5/2);

@@ -1076,6 +1076,9 @@ enum class AtomKind {
 	None,
 	Abs,
 	Exp,
+	Floor,
+	Ceil,
+	Round,
 	Log,
 	Log10,
 	Log2,
@@ -1179,6 +1182,18 @@ bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 		atom = Atom{AtomKind::Exp, argument, {}};
 		return true;
 	}
+	if (namedFunction(expression, "floor", argument)) {
+		atom = Atom{AtomKind::Floor, argument, {}};
+		return true;
+	}
+	if (namedFunction(expression, "ceil", argument)) {
+		atom = Atom{AtomKind::Ceil, argument, {}};
+		return true;
+	}
+	if (namedFunction(expression, "round", argument)) {
+		atom = Atom{AtomKind::Round, argument, {}};
+		return true;
+	}
 	if (namedFunction(expression, "log", argument)) {
 		atom = Atom{AtomKind::Log, argument, {}};
 		return true;
@@ -1263,6 +1278,11 @@ InversionResult invertAtom(const Atom & atom, const GiNaC::ex & constant,
 	switch (atom.kind) {
 	case AtomKind::Abs:
 		// Absolute values are branched on sign by solveAbsoluteValue.
+		return InversionResult::Unsupported;
+	case AtomKind::Floor:
+	case AtomKind::Ceil:
+	case AtomKind::Round:
+		// Step functions are solved as ranges by solveStepFunction.
 		return InversionResult::Unsupported;
 	case AtomKind::Exp:
 		if (std::isnan(value) || value <= 0)
@@ -1719,6 +1739,108 @@ CoreStatus solveAbsoluteValue(const Atom & atom,
 	return CoreStatus::Solved;
 }
 
+bool isStepFunction(AtomKind kind) {
+	return kind == AtomKind::Floor || kind == AtomKind::Ceil
+		|| kind == AtomKind::Round;
+}
+
+// Solves floor/ceil/round(u) = c. A step function only takes integer values,
+// so a non-integer c leaves the set empty. For an integer c the equation is a
+// range on u: [c, c+1) for floor, (c-1, c] for ceil, and [c-1/2, c+1/2) for
+// round (half away from zero). A linear u is inverted into an interval for the
+// variable. The fixed point u = u is instead exactly the integer family u = k.
+CoreStatus solveStepFunction(const Atom & atom, const GiNaC::ex & constant,
+                             const GiNaC::symbol & variable,
+                             SolutionSet & out) {
+	if (hasParameter(constant))
+		return CoreStatus::Unsupported;
+
+	if (atom.argument.is_equal(constant)) {
+		Polynomial info;
+		if (!extractPolynomial(atom.argument, variable, info)
+		    || info.degree != 1)
+			return CoreStatus::Unsupported;
+		GiNaC::numeric slope;
+		if (!rationalNumeric(info.coefficients[1], slope)
+		    || slope.is_zero())
+			return CoreStatus::Unsupported;
+		const GiNaC::ex base
+			= (-info.coefficients[0] / info.coefficients[1]).eval();
+		const GiNaC::ex step = (1 / info.coefficients[1]).eval();
+		out.families.push_back(SolutionFamily{base, step});
+		return CoreStatus::Solved;
+	}
+
+	GiNaC::numeric target;
+	if (!rationalNumeric(constant, target))
+		return CoreStatus::Unsupported;
+	if (!target.is_integer())
+		return CoreStatus::Solved;
+
+	Interval argumentRange;
+	argumentRange.hasLower = true;
+	argumentRange.hasUpper = true;
+	switch (atom.kind) {
+	case AtomKind::Floor:
+		argumentRange.lower = constant;
+		argumentRange.lowerClosed = true;
+		argumentRange.upper = (constant + 1).eval();
+		argumentRange.upperClosed = false;
+		break;
+	case AtomKind::Ceil:
+		argumentRange.lower = (constant - 1).eval();
+		argumentRange.lowerClosed = false;
+		argumentRange.upper = constant;
+		argumentRange.upperClosed = true;
+		break;
+	case AtomKind::Round:
+		argumentRange.lower
+			= (constant - GiNaC::numeric(1, 2)).eval();
+		argumentRange.lowerClosed = true;
+		argumentRange.upper
+			= (constant + GiNaC::numeric(1, 2)).eval();
+		argumentRange.upperClosed = false;
+		break;
+	default:
+		return CoreStatus::Unsupported;
+	}
+
+	Polynomial info;
+	if (!extractPolynomial(atom.argument, variable, info))
+		return CoreStatus::Unsupported;
+	if (info.degree == 0) {
+		if (intervalContains(argumentRange, info.coefficients[0]))
+			out.intervals.push_back(allRealsInterval());
+		return CoreStatus::Solved;
+	}
+	if (info.degree != 1)
+		return CoreStatus::Unsupported;
+
+	const GiNaC::ex slope = info.coefficients[1];
+	const GiNaC::ex intercept = info.coefficients[0];
+	GiNaC::numeric slopeValue;
+	if (!rationalNumeric(slope, slopeValue) || slopeValue.is_zero())
+		return CoreStatus::Unsupported;
+
+	Interval result;
+	result.hasLower = true;
+	result.hasUpper = true;
+	if (slopeValue.is_positive()) {
+		result.lower = ((argumentRange.lower - intercept) / slope).eval();
+		result.lowerClosed = argumentRange.lowerClosed;
+		result.upper = ((argumentRange.upper - intercept) / slope).eval();
+		result.upperClosed = argumentRange.upperClosed;
+	} else {
+		result.lower = ((argumentRange.upper - intercept) / slope).eval();
+		result.lowerClosed = argumentRange.upperClosed;
+		result.upper = ((argumentRange.lower - intercept) / slope).eval();
+		result.upperClosed = argumentRange.lowerClosed;
+	}
+	if (!intervalIsEmpty(result))
+		out.intervals.push_back(result);
+	return CoreStatus::Solved;
+}
+
 CoreStatus solveSameFunction(const Atom & left, const Atom & right,
                              const GiNaC::symbol & variable,
                              SolutionSet & out) {
@@ -1847,6 +1969,10 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 		return solveAbsoluteValue(left, rhs, variable, out);
 	if (rightAtom && right.kind == AtomKind::Abs)
 		return solveAbsoluteValue(right, lhs, variable, out);
+	if (leftAtom && isStepFunction(left.kind))
+		return solveStepFunction(left, rhs, variable, out);
+	if (rightAtom && isStepFunction(right.kind))
+		return solveStepFunction(right, lhs, variable, out);
 	if (leftAtom && rhsFree)
 		return invertBranch(left, rhs, variable, out);
 	if (rightAtom && lhsFree)

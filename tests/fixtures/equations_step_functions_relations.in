@@ -1,0 +1,4 @@
+% Non-linear arguments stay relations (ticket 11)
+\floor(x)=x^2;
+\ceil(x)=x^2;
+\round(x)=x^2;
