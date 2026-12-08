@@ -2548,6 +2548,86 @@ bool cancelsToZero(const GiNaC::ex & difference) {
 	}
 }
 
+// Writes lhs-rhs over a common denominator. Returns false when there is no
+// symbolic denominator, which leaves the equation to the ordinary solver.
+// normal() cancels common factors, so the denominator here is the surviving
+// part; the original tree is what the Domain analysis still sees.
+bool clearRationalDenominator(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+                              const GiNaC::symbol & variable,
+                              GiNaC::ex & numerator,
+                              GiNaC::ex & denominator) {
+	try {
+		const GiNaC::ex normal = (lhs - rhs).normal();
+		denominator = normal.denom();
+		if (!denominator.has(variable))
+			return false;
+		numerator = normal.numer();
+		return true;
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
+// Every base of a negative power is a denominator: 1/x, (x-1)^(-2), ...
+void collectDenominatorBases(const GiNaC::ex & expression,
+                             std::vector<GiNaC::ex> & out) {
+	if (GiNaC::is_a<GiNaC::power>(expression)) {
+		const GiNaC::ex & exponent = expression.op(1);
+		if (GiNaC::is_a<GiNaC::numeric>(exponent)
+		    && GiNaC::ex_to<GiNaC::numeric>(exponent).is_negative())
+			out.push_back(expression.op(0));
+	}
+	for (std::size_t i = 0; i < expression.nops(); ++i)
+		collectDenominatorBases(expression.op(i), out);
+}
+
+bool vanishesAt(const GiNaC::ex & expression,
+                const GiNaC::symbol & variable, const GiNaC::ex & value) {
+	try {
+		const GiNaC::ex substituted = expression.subs(variable == value).eval();
+		if (substituted.is_zero())
+			return true;
+		// An exact numeric remainder decides exactly, so a tiny but
+		// non-zero denominator is not mistaken for a root.
+		if (GiNaC::is_a<GiNaC::numeric>(substituted))
+			return false;
+		const GiNaC::ex evaluated = substituted.evalf();
+		if (!GiNaC::is_a<GiNaC::numeric>(evaluated))
+			return false;
+		const GiNaC::numeric & number
+			= GiNaC::ex_to<GiNaC::numeric>(evaluated);
+		return number.is_real() && std::abs(number.to_double()) < 1e-12;
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
+// Cleared denominators may still exclude candidate values: reject every
+// candidate that is a root of a denominator of the original equation. The
+// check is structural because normal() may have cancelled the factor away.
+void rejectDenominatorRoots(SolutionSet & set, const GiNaC::ex & lhs,
+                            const GiNaC::ex & rhs) {
+	std::vector<GiNaC::ex> denominators;
+	collectDenominatorBases(lhs, denominators);
+	collectDenominatorBases(rhs, denominators);
+	if (denominators.empty())
+		return;
+
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : set.solutions) {
+		bool rejected = false;
+		for (const GiNaC::ex & denominator : denominators) {
+			if (vanishesAt(denominator, set.variable, solution)) {
+				rejected = true;
+				break;
+			}
+		}
+		if (!rejected)
+			kept.push_back(solution);
+	}
+	set.solutions.swap(kept);
+}
+
 bool valueIsExcluded(const std::vector<Exclusion> & exclusions,
                      const GiNaC::ex & value) {
 	for (const Exclusion & exclusion : exclusions) {
@@ -2821,7 +2901,8 @@ void normalizeSolutionSet(SolutionSet & set) {
 
 EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
                              const GiNaC::ex & rawRhs,
-                             const GiNaC::symbol & variable) {
+                             const GiNaC::symbol & variable,
+                             int depth = 0) {
 	const GiNaC::ex lhs = rewriteRealSquareRoots(rawLhs);
 	const GiNaC::ex rhs = rewriteRealSquareRoots(rawRhs);
 	const DomainInfo domain = analyzeDomain(lhs, rhs, variable);
@@ -2831,14 +2912,38 @@ EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
 
 	SolutionSet solutions{variable, {}, {}, {}, {}};
 	if (solveCore(lhs, rhs, variable, solutions) == CoreStatus::Unsupported) {
-		std::vector<GiNaC::ex> roots;
-		if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
-		    && !solveBySingleRadical(lhs, rhs, variable, roots)
-		    && !solveConstantBaseExponential(lhs, rhs, variable, roots))
-			return Relation{lhs, rhs};
-		solutions.solutions = roots;
+		// Bring a rational equation over a common denominator and solve
+		// its numerator. The denominator's roots are rejected below.
+		bool cleared = false;
+		GiNaC::ex numerator;
+		GiNaC::ex denominator;
+		if (depth < 4
+		    && clearRationalDenominator(lhs, rhs, variable, numerator,
+		                                denominator)) {
+			const EquationResult result
+				= solveUnivariate(numerator, GiNaC::ex(0), variable,
+				                  depth + 1);
+			if (const auto * set = std::get_if<SolutionSet>(&result)) {
+				solutions = *set;
+				cleared = true;
+			} else if (std::holds_alternative<Identity>(result)) {
+				return domainOnlyResult(domain, variable);
+			} else if (std::holds_alternative<Contradiction>(result)) {
+				return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
+			}
+		}
+
+		if (!cleared) {
+			std::vector<GiNaC::ex> roots;
+			if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
+			    && !solveBySingleRadical(lhs, rhs, variable, roots)
+			    && !solveConstantBaseExponential(lhs, rhs, variable, roots))
+				return Relation{lhs, rhs};
+			solutions.solutions = roots;
+		}
 	}
 
+	rejectDenominatorRoots(solutions, lhs, rhs);
 	if (!domain.tooComplex)
 		restrictSolutionSetToDomain(solutions, domain);
 
