@@ -26,13 +26,25 @@ struct SolutionFamily {
 	GiNaC::ex step;
 };
 
+// A continuous range of real values. An end without a value is unbounded;
+// lowerClosed and upperClosed say whether a finite end is included.
+struct Interval {
+	bool hasLower = false;
+	GiNaC::ex lower;
+	bool lowerClosed = false;
+	bool hasUpper = false;
+	GiNaC::ex upper;
+	bool upperClosed = false;
+};
+
 // Exact real solutions for a one-variable equation. An empty set is reported
 // as a Contradiction instead, so a SolutionSet always holds at least one
-// finite value or family.
+// finite value, family, or interval.
 struct SolutionSet {
 	GiNaC::symbol variable;
 	std::vector<GiNaC::ex> solutions;
 	std::vector<SolutionFamily> families;
+	std::vector<Interval> intervals;
 };
 
 using EquationResult = std::variant<Identity, Contradiction, Relation, SolutionSet>;

@@ -1,0 +1,5 @@
+% Interval rendering: chained bounds, open bounds, and unions (ticket 10)
+\abs(1-x^2)=1-x^2;
+\abs(x^2-1)=x^2-1;
+\abs(x+1/x)=x+1/x;
+\abs(x+1/x)=-x-1/x;

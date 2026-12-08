@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -258,6 +259,232 @@ void sortAndDeduplicate(std::vector<GiNaC::ex> & roots) {
 			return approximateValue(a) < approximateValue(b);
 		});
 	roots.swap(unique);
+}
+
+// ---------------------------------------------------------------------------
+// Interval sets
+//
+// An Interval is one continuous range. A list of intervals is kept in
+// canonical form: empty ranges dropped, sorted by their lower end, overlapping
+// or touching ranges merged, and isolated points absorbed into any range that
+// contains them.
+// ---------------------------------------------------------------------------
+
+Interval pointInterval(const GiNaC::ex & point) {
+	Interval interval;
+	interval.hasLower = true;
+	interval.lower = point;
+	interval.lowerClosed = true;
+	interval.hasUpper = true;
+	interval.upper = point;
+	interval.upperClosed = true;
+	return interval;
+}
+
+Interval allRealsInterval() {
+	return Interval{};
+}
+
+bool isAllReals(const Interval & interval) {
+	return !interval.hasLower && !interval.hasUpper;
+}
+
+bool isPointInterval(const Interval & interval) {
+	return interval.hasLower && interval.hasUpper && interval.lowerClosed
+		&& interval.upperClosed && interval.lower.is_equal(interval.upper);
+}
+
+int compareIntervalValues(const GiNaC::ex & a, const GiNaC::ex & b) {
+	if (a.is_equal(b))
+		return 0;
+	const double left = approximateValue(a);
+	const double right = approximateValue(b);
+	if (left < right)
+		return -1;
+	if (left > right)
+		return 1;
+	return 0;
+}
+
+bool intervalIsEmpty(const Interval & interval) {
+	if (!interval.hasLower || !interval.hasUpper)
+		return false;
+	const int order = compareIntervalValues(interval.lower, interval.upper);
+	if (order > 0)
+		return true;
+	if (order == 0)
+		return !(interval.lowerClosed && interval.upperClosed);
+	return false;
+}
+
+double intervalLowerKey(const Interval & interval) {
+	if (!interval.hasLower)
+		return -std::numeric_limits<double>::infinity();
+	return approximateValue(interval.lower);
+}
+
+double intervalUpperKey(const Interval & interval) {
+	if (!interval.hasUpper)
+		return std::numeric_limits<double>::infinity();
+	return approximateValue(interval.upper);
+}
+
+bool intervalPrecedes(const Interval & a, const Interval & b) {
+	const double aLower = intervalLowerKey(a);
+	const double bLower = intervalLowerKey(b);
+	if (aLower != bLower)
+		return aLower < bLower;
+	const double aUpper = intervalUpperKey(a);
+	const double bUpper = intervalUpperKey(b);
+	if (aUpper != bUpper)
+		return aUpper < bUpper;
+	if (a.lowerClosed != b.lowerClosed)
+		return a.lowerClosed;
+	return a.upperClosed && !b.upperClosed;
+}
+
+// True when the two ordered ranges overlap or meet without leaving a gap.
+bool intervalsTouch(const Interval & a, const Interval & b) {
+	if (!a.hasUpper || !b.hasLower)
+		return true;
+	const int order = compareIntervalValues(a.upper, b.lower);
+	if (order > 0)
+		return true;
+	if (order < 0)
+		return false;
+	return a.upperClosed || b.lowerClosed;
+}
+
+Interval mergeIntervalPair(const Interval & a, const Interval & b) {
+	Interval merged;
+
+	if (!a.hasLower || !b.hasLower) {
+		merged.hasLower = false;
+	} else {
+		const int order = compareIntervalValues(a.lower, b.lower);
+		if (order < 0) {
+			merged.hasLower = true;
+			merged.lower = a.lower;
+			merged.lowerClosed = a.lowerClosed;
+		} else if (order > 0) {
+			merged.hasLower = true;
+			merged.lower = b.lower;
+			merged.lowerClosed = b.lowerClosed;
+		} else {
+			merged.hasLower = true;
+			merged.lower = a.lower;
+			merged.lowerClosed = a.lowerClosed || b.lowerClosed;
+		}
+	}
+
+	if (!a.hasUpper || !b.hasUpper) {
+		merged.hasUpper = false;
+	} else {
+		const int order = compareIntervalValues(a.upper, b.upper);
+		if (order > 0) {
+			merged.hasUpper = true;
+			merged.upper = a.upper;
+			merged.upperClosed = a.upperClosed;
+		} else if (order < 0) {
+			merged.hasUpper = true;
+			merged.upper = b.upper;
+			merged.upperClosed = b.upperClosed;
+		} else {
+			merged.hasUpper = true;
+			merged.upper = a.upper;
+			merged.upperClosed = a.upperClosed || b.upperClosed;
+		}
+	}
+	return merged;
+}
+
+void normalizeIntervalList(std::vector<Interval> & intervals) {
+	std::vector<Interval> cleaned;
+	for (const Interval & interval : intervals) {
+		if (!intervalIsEmpty(interval))
+			cleaned.push_back(interval);
+	}
+	std::stable_sort(cleaned.begin(), cleaned.end(), intervalPrecedes);
+
+	std::vector<Interval> merged;
+	for (const Interval & interval : cleaned) {
+		if (!merged.empty() && intervalsTouch(merged.back(), interval))
+			merged.back() = mergeIntervalPair(merged.back(), interval);
+		else
+			merged.push_back(interval);
+	}
+	intervals.swap(merged);
+}
+
+bool intersectIntervals(const Interval & a, const Interval & b,
+                        Interval & result) {
+	result = Interval{};
+
+	if (!a.hasLower) {
+		result.hasLower = b.hasLower;
+		result.lower = b.lower;
+		result.lowerClosed = b.lowerClosed;
+	} else if (!b.hasLower) {
+		result.hasLower = true;
+		result.lower = a.lower;
+		result.lowerClosed = a.lowerClosed;
+	} else {
+		const int order = compareIntervalValues(a.lower, b.lower);
+		if (order > 0) {
+			result.hasLower = true;
+			result.lower = a.lower;
+			result.lowerClosed = a.lowerClosed;
+		} else if (order < 0) {
+			result.hasLower = true;
+			result.lower = b.lower;
+			result.lowerClosed = b.lowerClosed;
+		} else {
+			result.hasLower = true;
+			result.lower = a.lower;
+			result.lowerClosed = a.lowerClosed && b.lowerClosed;
+		}
+	}
+
+	if (!a.hasUpper) {
+		result.hasUpper = b.hasUpper;
+		result.upper = b.upper;
+		result.upperClosed = b.upperClosed;
+	} else if (!b.hasUpper) {
+		result.hasUpper = true;
+		result.upper = a.upper;
+		result.upperClosed = a.upperClosed;
+	} else {
+		const int order = compareIntervalValues(a.upper, b.upper);
+		if (order < 0) {
+			result.hasUpper = true;
+			result.upper = a.upper;
+			result.upperClosed = a.upperClosed;
+		} else if (order > 0) {
+			result.hasUpper = true;
+			result.upper = b.upper;
+			result.upperClosed = b.upperClosed;
+		} else {
+			result.hasUpper = true;
+			result.upper = a.upper;
+			result.upperClosed = a.upperClosed && b.upperClosed;
+		}
+	}
+
+	return !intervalIsEmpty(result);
+}
+
+bool intervalContains(const Interval & interval, const GiNaC::ex & point) {
+	if (interval.hasLower) {
+		const int order = compareIntervalValues(point, interval.lower);
+		if (order < 0 || (order == 0 && !interval.lowerClosed))
+			return false;
+	}
+	if (interval.hasUpper) {
+		const int order = compareIntervalValues(point, interval.upper);
+		if (order > 0 || (order == 0 && !interval.upperClosed))
+			return false;
+	}
+	return true;
 }
 
 bool rationalNumeric(const GiNaC::ex & value, GiNaC::numeric & out) {
@@ -847,6 +1074,7 @@ bool withinRange(double value, double low, double high) {
 
 enum class AtomKind {
 	None,
+	Abs,
 	Exp,
 	Log,
 	Log10,
@@ -943,6 +1171,10 @@ bool detectSquareRootProduct(const GiNaC::ex & expression, Atom & atom) {
 
 bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 	GiNaC::ex argument;
+	if (namedFunction(expression, "abs", argument)) {
+		atom = Atom{AtomKind::Abs, argument, {}};
+		return true;
+	}
 	if (namedFunction(expression, "exp", argument)) {
 		atom = Atom{AtomKind::Exp, argument, {}};
 		return true;
@@ -998,6 +1230,7 @@ enum class InversionResult { Ok, Empty, Unsupported };
 
 bool rangeRequired(AtomKind kind) {
 	switch (kind) {
+	case AtomKind::Abs:
 	case AtomKind::Exp:
 	case AtomKind::Sqrt:
 	case AtomKind::Sin:
@@ -1028,6 +1261,9 @@ InversionResult invertAtom(const Atom & atom, const GiNaC::ex & constant,
 		return InversionResult::Empty;
 
 	switch (atom.kind) {
+	case AtomKind::Abs:
+		// Absolute values are branched on sign by solveAbsoluteValue.
+		return InversionResult::Unsupported;
 	case AtomKind::Exp:
 		if (std::isnan(value) || value <= 0)
 			return InversionResult::Empty;
@@ -1133,6 +1369,9 @@ void appendSolutions(SolutionSet & target, const SolutionSet & source) {
 	target.families.insert(target.families.end(),
 	                       source.families.begin(),
 	                       source.families.end());
+	target.intervals.insert(target.intervals.end(),
+	                        source.intervals.begin(),
+	                        source.intervals.end());
 }
 
 CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
@@ -1145,7 +1384,7 @@ CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
 		return CoreStatus::Unsupported;
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}};
+		SolutionSet part{variable, {}, {}, {}};
 		if (solveCore(atom.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1242,6 +1481,244 @@ bool filterDomain(SolutionSet & part, const Atom & left, const Atom & right,
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// Sign conditions
+//
+// An absolute-value branch is only valid where the other side is
+// non-negative. The set where a condition is non-negative is built from the
+// real roots of its numerator and denominator: the sign is constant between
+// consecutive roots, poles are excluded, and numerator roots are included.
+// ---------------------------------------------------------------------------
+
+bool numericRealValue(const GiNaC::ex & expression, GiNaC::numeric & value) {
+	if (!GiNaC::is_a<GiNaC::numeric>(expression))
+		return false;
+	const GiNaC::numeric & number
+		= GiNaC::ex_to<GiNaC::numeric>(expression);
+	if (!number.is_real())
+		return false;
+	value = number;
+	return true;
+}
+
+bool isClearlyNonnegative(const GiNaC::ex & expression) {
+	GiNaC::numeric number;
+	if (numericRealValue(expression, number))
+		return !number.is_negative();
+
+	GiNaC::ex argument;
+	if (namedFunction(expression, "abs", argument))
+		return true;
+
+	if (GiNaC::is_a<GiNaC::power>(expression)) {
+		const GiNaC::ex & exponent = expression.op(1);
+		if (GiNaC::is_a<GiNaC::numeric>(exponent)) {
+			const GiNaC::numeric & power
+				= GiNaC::ex_to<GiNaC::numeric>(exponent);
+			if (power.is_integer() && power.is_even())
+				return true;
+			if (power.is_equal(GiNaC::numeric(1, 2)))
+				return true;
+		}
+	}
+	return false;
+}
+
+bool realRootsOf(const GiNaC::ex & expression,
+                 const GiNaC::symbol & variable,
+                 std::vector<GiNaC::ex> & roots) {
+	SolutionSet part{variable, {}, {}, {}};
+	if (solveCore(expression, GiNaC::ex(0), variable, part)
+	    != CoreStatus::Solved)
+		return false;
+	if (!part.families.empty() || !part.intervals.empty())
+		return false;
+	roots = part.solutions;
+	sortAndDeduplicate(roots);
+	return true;
+}
+
+bool conditionSignAt(const GiNaC::ex & condition,
+                     const GiNaC::symbol & variable,
+                     const GiNaC::ex & point, bool & nonnegative) {
+	try {
+		const GiNaC::ex value
+			= condition.subs(variable == point).eval();
+		GiNaC::numeric number;
+		if (!numericRealValue(value, number))
+			return false;
+		nonnegative = !number.is_negative();
+		return true;
+	} catch (const std::exception &) {
+		return false;
+	}
+}
+
+// Fills `out` with the real values where `condition >= 0`. Returns false when
+// the sign cannot be decided exactly.
+bool nonnegativeSet(const GiNaC::ex & condition,
+                    const GiNaC::symbol & variable,
+                    std::vector<Interval> & out) {
+	out.clear();
+	if (condition.is_zero() || isClearlyNonnegative(condition)) {
+		out.push_back(allRealsInterval());
+		return true;
+	}
+	if (!condition.has(variable)) {
+		const GiNaC::ex value = condition.eval();
+		GiNaC::numeric number;
+		if (!numericRealValue(value, number))
+			return false;
+		if (!number.is_negative())
+			out.push_back(allRealsInterval());
+		return true;
+	}
+
+	const GiNaC::ex numerator = condition.numer();
+	const GiNaC::ex denominator = condition.denom();
+	std::vector<GiNaC::ex> numeratorRoots;
+	std::vector<GiNaC::ex> denominatorRoots;
+	if (!realRootsOf(numerator, variable, numeratorRoots))
+		return false;
+	if (!realRootsOf(denominator, variable, denominatorRoots))
+		return false;
+
+	std::vector<GiNaC::ex> boundaries = numeratorRoots;
+	boundaries.insert(boundaries.end(), denominatorRoots.begin(),
+	                  denominatorRoots.end());
+	sortAndDeduplicate(boundaries);
+
+	for (std::size_t i = 0; i <= boundaries.size(); ++i) {
+		Interval segment;
+		if (i > 0) {
+			segment.hasLower = true;
+			segment.lower = boundaries[i - 1];
+			segment.lowerClosed = false;
+		}
+		if (i < boundaries.size()) {
+			segment.hasUpper = true;
+			segment.upper = boundaries[i];
+			segment.upperClosed = false;
+		}
+
+		GiNaC::ex sample(0);
+		if (!boundaries.empty()) {
+			if (i == 0)
+				sample = (boundaries.front() - 1).eval();
+			else if (i == boundaries.size())
+				sample = (boundaries.back() + 1).eval();
+			else
+				sample = ((boundaries[i - 1] + boundaries[i]) / 2).eval();
+		}
+
+		bool nonnegative = false;
+		if (!conditionSignAt(condition, variable, sample, nonnegative))
+			return false;
+		if (nonnegative)
+			out.push_back(segment);
+	}
+
+	// A numerator root makes the condition zero and belongs to the set; a
+	// denominator root is a pole and does not.
+	for (const GiNaC::ex & boundary : boundaries) {
+		bool isPole = false;
+		for (const GiNaC::ex & root : denominatorRoots) {
+			if (root.is_equal(boundary)) {
+				isPole = true;
+				break;
+			}
+		}
+		if (!isPole)
+			out.push_back(pointInterval(boundary));
+	}
+
+	normalizeIntervalList(out);
+	return true;
+}
+
+// Keeps only the part of a branch solution set where `condition >= 0`.
+bool restrictToNonnegative(SolutionSet & part,
+                           const GiNaC::ex & condition,
+                           const GiNaC::symbol & variable) {
+	std::vector<Interval> allowed;
+	if (!nonnegativeSet(condition, variable, allowed))
+		return false;
+
+	if (allowed.empty()) {
+		part.solutions.clear();
+		part.families.clear();
+		part.intervals.clear();
+		return true;
+	}
+	if (allowed.size() == 1 && isAllReals(allowed[0]))
+		return true;
+
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : part.solutions) {
+		bool inside = false;
+		for (const Interval & interval : allowed) {
+			if (intervalContains(interval, solution)) {
+				inside = true;
+				break;
+			}
+		}
+		if (inside)
+			kept.push_back(solution);
+	}
+	part.solutions.swap(kept);
+
+	// An integer family cannot be cut down to a bounded range yet.
+	if (!part.families.empty())
+		return false;
+
+	std::vector<Interval> restricted;
+	for (const Interval & interval : part.intervals) {
+		for (const Interval & allowedInterval : allowed) {
+			Interval intersection;
+			if (intersectIntervals(interval, allowedInterval,
+			                       intersection))
+				restricted.push_back(intersection);
+		}
+	}
+	part.intervals.swap(restricted);
+	return true;
+}
+
+// Solves abs(u) = c as (u = c and c >= 0) or (u = -c and c >= 0). When one
+// branch is an identity (u == c or u == -c), the other branch's solutions are
+// a subset of it, so only the identity branch needs solving.
+CoreStatus solveAbsoluteValue(const Atom & atom,
+                              const GiNaC::ex & constant,
+                              const GiNaC::symbol & variable,
+                              SolutionSet & out) {
+	const GiNaC::ex targets[] = {constant, (-constant).eval()};
+	const GiNaC::ex differences[] = {
+		(atom.argument - targets[0]).expand(),
+		(atom.argument - targets[1]).expand()
+	};
+	int identityBranch = -1;
+	if (differences[0].is_zero())
+		identityBranch = 0;
+	else if (differences[1].is_zero())
+		identityBranch = 1;
+
+	for (int i = 0; i < 2; ++i) {
+		if (identityBranch >= 0 && i != identityBranch)
+			continue;
+		SolutionSet part{variable, {}, {}, {}};
+		if (i == identityBranch) {
+			part.intervals.push_back(allRealsInterval());
+		} else if (solveCore(atom.argument, targets[i], variable, part)
+		           == CoreStatus::Unsupported) {
+			return CoreStatus::Unsupported;
+		}
+		if (!restrictToNonnegative(part, constant, variable))
+			return CoreStatus::Unsupported;
+		appendSolutions(out, part);
+	}
+	return CoreStatus::Solved;
+}
+
 CoreStatus solveSameFunction(const Atom & left, const Atom & right,
                              const GiNaC::symbol & variable,
                              SolutionSet & out) {
@@ -1273,7 +1750,7 @@ CoreStatus solveSameFunction(const Atom & left, const Atom & right,
 	}
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}};
+		SolutionSet part{variable, {}, {}, {}};
 		if (solveCore(left.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1351,6 +1828,14 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 		return CoreStatus::Solved;
 	}
 
+	// A non-zero numeric constant numerator cannot vanish, whatever the
+	// denominator. A symbolic numerator might, so it is left to the atom
+	// solvers below.
+	const GiNaC::ex numerator = difference.numer();
+	if (!numerator.has(variable) && GiNaC::is_a<GiNaC::numeric>(numerator))
+		return numerator.is_zero() ? CoreStatus::Unsupported
+		                           : CoreStatus::Solved;
+
 	Atom left;
 	Atom right;
 	const bool leftAtom = detectAtom(lhs, left);
@@ -1358,6 +1843,10 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 	const bool lhsFree = !lhs.has(variable);
 	const bool rhsFree = !rhs.has(variable);
 
+	if (leftAtom && left.kind == AtomKind::Abs)
+		return solveAbsoluteValue(left, rhs, variable, out);
+	if (rightAtom && right.kind == AtomKind::Abs)
+		return solveAbsoluteValue(right, lhs, variable, out);
 	if (leftAtom && rhsFree)
 		return invertBranch(left, rhs, variable, out);
 	if (rightAtom && lhsFree)
@@ -1469,19 +1958,80 @@ void normalizeFamilies(std::vector<SolutionFamily> & families) {
 		});
 }
 
+// sqrt(w^(2m)) is |w|^m for real w, so \sqrt{x^2} becomes \abs(x) before
+// solving. The rewrite is applied recursively to both sides.
+GiNaC::ex rewriteRealSquareRoots(const GiNaC::ex & expression) {
+	if (GiNaC::is_a<GiNaC::power>(expression)
+	    && expression.op(1).is_equal(GiNaC::numeric(1, 2))) {
+		const GiNaC::ex radicand
+			= rewriteRealSquareRoots(expression.op(0));
+		if (GiNaC::is_a<GiNaC::power>(radicand)) {
+			const GiNaC::ex & exponent = radicand.op(1);
+			if (GiNaC::is_a<GiNaC::numeric>(exponent)) {
+				const GiNaC::numeric & degree
+					= GiNaC::ex_to<GiNaC::numeric>(exponent);
+				if (degree.is_integer() && degree.is_even()
+				    && degree.is_positive()) {
+					const int half = degree.to_int() / 2;
+					return GiNaC::pow(GiNaC::abs(radicand.op(0)),
+					                  half);
+				}
+			}
+		}
+		return GiNaC::sqrt(radicand);
+	}
+
+	if (expression.nops() == 0)
+		return expression;
+
+	GiNaC::exmap replacements;
+	for (std::size_t i = 0; i < expression.nops(); ++i) {
+		const GiNaC::ex & operand = expression.op(i);
+		const GiNaC::ex rewritten = rewriteRealSquareRoots(operand);
+		if (!rewritten.is_equal(operand))
+			replacements[operand] = rewritten;
+	}
+	if (replacements.empty())
+		return expression;
+	return expression.subs(replacements);
+}
+
+// Folds isolated points into the interval list, merges overlapping ranges, and
+// splits true singletons back out as plain solutions.
+void normalizeIntervalsAndPoints(SolutionSet & set) {
+	std::vector<Interval> intervals = set.intervals;
+	for (const GiNaC::ex & solution : set.solutions)
+		intervals.push_back(pointInterval(solution));
+	normalizeIntervalList(intervals);
+
+	std::vector<GiNaC::ex> points;
+	std::vector<Interval> ranges;
+	for (const Interval & interval : intervals) {
+		if (isPointInterval(interval))
+			points.push_back(interval.lower);
+		else
+			ranges.push_back(interval);
+	}
+	set.solutions.swap(points);
+	set.intervals.swap(ranges);
+}
+
 void normalizeSolutionSet(SolutionSet & set) {
 	sortAndDeduplicate(set.solutions);
 	normalizeFamilies(set.families);
+	normalizeIntervalsAndPoints(set);
 }
 
-EquationResult solveUnivariate(const GiNaC::ex & lhs,
-                             const GiNaC::ex & rhs,
+EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
+                             const GiNaC::ex & rawRhs,
                              const GiNaC::symbol & variable) {
+	const GiNaC::ex lhs = rewriteRealSquareRoots(rawLhs);
+	const GiNaC::ex rhs = rewriteRealSquareRoots(rawRhs);
 	const GiNaC::ex polynomial = (lhs - rhs).expand();
 	if (polynomial.is_zero())
 		return Identity{};
 
-	SolutionSet solutions{variable, {}, {}};
+	SolutionSet solutions{variable, {}, {}, {}};
 	if (solveCore(lhs, rhs, variable, solutions) == CoreStatus::Unsupported) {
 		std::vector<GiNaC::ex> roots;
 		if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
@@ -1492,7 +2042,12 @@ EquationResult solveUnivariate(const GiNaC::ex & lhs,
 	}
 
 	normalizeSolutionSet(solutions);
-	if (solutions.solutions.empty() && solutions.families.empty())
+	for (const Interval & interval : solutions.intervals) {
+		if (isAllReals(interval))
+			return Identity{};
+	}
+	if (solutions.solutions.empty() && solutions.families.empty()
+	    && solutions.intervals.empty())
 		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
 	return solutions;
 }
@@ -1796,6 +2351,32 @@ void printSolutionValue(std::ostream & out, const GiNaC::ex & value) {
 	printExpression(out, value);
 }
 
+void printInterval(std::ostream & out, const SolutionSet & set,
+                   const Interval & interval) {
+	const GiNaC::ex & variable = set.variable;
+	if (!interval.hasLower && !interval.hasUpper) {
+		out << "0=0";
+		return;
+	}
+	if (!interval.hasLower) {
+		printExpression(out, variable);
+		out << (interval.upperClosed ? " \\le " : " < ");
+		printSolutionValue(out, interval.upper);
+		return;
+	}
+	if (!interval.hasUpper) {
+		printExpression(out, variable);
+		out << (interval.lowerClosed ? " \\ge " : " > ");
+		printSolutionValue(out, interval.lower);
+		return;
+	}
+	printSolutionValue(out, interval.lower);
+	out << (interval.lowerClosed ? " \\le " : " < ");
+	printExpression(out, variable);
+	out << (interval.upperClosed ? " \\le " : " < ");
+	printSolutionValue(out, interval.upper);
+}
+
 } // namespace
 
 EquationResult solveEquation(const GiNaC::ex & rawLhs, const GiNaC::ex & rawRhs) {
@@ -1846,19 +2427,24 @@ void printEquationResult(std::ostream & out, const EquationResult & result) {
 	}
 	if (const auto * solutionSet = std::get_if<SolutionSet>(&result)) {
 		bool first = true;
-		for (const GiNaC::ex & solution : solutionSet->solutions) {
+		const auto separate = [&out, &first]() {
 			if (!first)
 				out << " or ";
+			first = false;
+		};
+		for (const GiNaC::ex & solution : solutionSet->solutions) {
+			separate();
 			printExpression(out, solutionSet->variable);
 			out << '=';
 			printSolutionValue(out, solution);
-			first = false;
+		}
+		for (const Interval & interval : solutionSet->intervals) {
+			separate();
+			printInterval(out, *solutionSet, interval);
 		}
 		for (const SolutionFamily & family : solutionSet->families) {
-			if (!first)
-				out << " or ";
+			separate();
 			printFamily(out, *solutionSet, family);
-			first = false;
 		}
 		if (!solutionSet->families.empty())
 			out << ", k \\in \\mathbb{Z}";

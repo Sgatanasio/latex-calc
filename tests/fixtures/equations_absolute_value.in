@@ -1,0 +1,8 @@
+% Absolute value sign branching (ticket 10 acceptance)
+\abs(x)=x;
+\abs(x)=-x;
+\abs(x)=2;
+\abs(x)=x^2;
+\sqrt{x^2}=x;
+\abs(x)=-1;
+\abs(x^2+1)=x^2+1;
