@@ -1,0 +1,2 @@
+% An unsupported function atom falls back to a silent relation
+x! = 1;
