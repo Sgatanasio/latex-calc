@@ -270,6 +270,431 @@ bool rationalNumeric(const GiNaC::ex & value, GiNaC::numeric & out) {
 	return true;
 }
 
+int greatestCommonDivisor(int a, int b) {
+	a = a < 0 ? -a : a;
+	b = b < 0 ? -b : b;
+	while (b != 0) {
+		const int remainder = a % b;
+		a = b;
+		b = remainder;
+	}
+	return a;
+}
+
+int leastCommonMultiple(int a, int b) {
+	if (a == 0 || b == 0)
+		return 0;
+	return a / greatestCommonDivisor(a, b) * b;
+}
+
+bool isSquareRootFactor(const GiNaC::ex & factor,
+                        const GiNaC::symbol & variable) {
+	if (!GiNaC::is_a<GiNaC::power>(factor))
+		return false;
+	GiNaC::numeric exponent;
+	if (!rationalNumeric(factor.op(1), exponent)
+	    || !exponent.is_equal(GiNaC::numeric(1, 2)))
+		return false;
+	return factor.op(0).has(variable);
+}
+
+bool containsSquareRoot(const GiNaC::ex & expression,
+                        const GiNaC::symbol & variable) {
+	if (isSquareRootFactor(expression, variable))
+		return true;
+	for (std::size_t i = 0; i < expression.nops(); ++i) {
+		if (containsSquareRoot(expression.op(i), variable))
+			return true;
+	}
+	return false;
+}
+
+// Splits a term into its square-root factor and the remaining coefficient.
+// Only terms with exactly one square-root factor are supported.
+bool extractSquareRootTerm(const GiNaC::ex & term,
+                           const GiNaC::symbol & variable,
+                           GiNaC::ex & coefficient,
+                           GiNaC::ex & radicand) {
+	coefficient = GiNaC::ex(1);
+	radicand = GiNaC::ex(0);
+
+	std::vector<GiNaC::ex> factors;
+	if (GiNaC::is_a<GiNaC::mul>(term)) {
+		factors.reserve(term.nops());
+		for (std::size_t i = 0; i < term.nops(); ++i)
+			factors.push_back(term.op(i));
+	} else {
+		factors.push_back(term);
+	}
+
+	bool found = false;
+	for (const GiNaC::ex & factor : factors) {
+		if (isSquareRootFactor(factor, variable)) {
+			if (found)
+				return false;
+			found = true;
+			radicand = factor.op(0);
+		} else {
+			if (containsSquareRoot(factor, variable))
+				return false;
+			coefficient *= factor;
+		}
+	}
+	return found;
+}
+
+// Approximate check used only to discard extraneous roots introduced by
+// squaring. The printed roots themselves stay exact.
+bool satisfiesOriginalEquation(const GiNaC::ex & difference,
+                               const GiNaC::symbol & variable,
+                               const GiNaC::ex & candidate) {
+	const GiNaC::ex value = difference.subs(variable == candidate).evalf();
+	if (!GiNaC::is_a<GiNaC::numeric>(value))
+		return false;
+	const GiNaC::numeric & number = GiNaC::ex_to<GiNaC::numeric>(value);
+	if (!number.is_real())
+		return false;
+	return std::abs(number.to_double()) < 1e-8;
+}
+
+// Reads one term as c*x^e with rational c and e. Returns false when the term
+// is not a rational monomial in the variable.
+bool extractRationalMonomial(const GiNaC::ex & term,
+                             const GiNaC::symbol & variable,
+                             GiNaC::numeric & coefficient,
+                             GiNaC::numeric & exponent) {
+	coefficient = GiNaC::numeric(1);
+	exponent = GiNaC::numeric(0);
+
+	if (GiNaC::is_a<GiNaC::numeric>(term)) {
+		coefficient = GiNaC::ex_to<GiNaC::numeric>(term);
+		return true;
+	}
+
+	if (term.is_equal(variable)) {
+		exponent = GiNaC::numeric(1);
+		return true;
+	}
+
+	if (GiNaC::is_a<GiNaC::power>(term)) {
+		if (!term.op(0).is_equal(variable))
+			return false;
+		return rationalNumeric(term.op(1), exponent);
+	}
+
+	if (!GiNaC::is_a<GiNaC::mul>(term))
+		return false;
+
+	for (std::size_t i = 0; i < term.nops(); ++i) {
+		const GiNaC::ex & factor = term.op(i);
+		if (GiNaC::is_a<GiNaC::numeric>(factor)) {
+			coefficient *= GiNaC::ex_to<GiNaC::numeric>(factor);
+		} else if (factor.is_equal(variable)) {
+			exponent += GiNaC::numeric(1);
+		} else if (GiNaC::is_a<GiNaC::power>(factor)
+		           && factor.op(0).is_equal(variable)) {
+			GiNaC::numeric power;
+			if (!rationalNumeric(factor.op(1), power))
+				return false;
+			exponent += power;
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Solves equations that are polynomial in x^(1/q), where q is the common
+// denominator of the rational exponents. The substitution u = x^(1/q) turns
+// the equation into a polynomial in u; only real candidates are mapped back.
+bool solveByRationalSubstitution(const GiNaC::ex & lhs,
+                                 const GiNaC::ex & rhs,
+                                 const GiNaC::symbol & variable,
+                                 std::vector<GiNaC::ex> & roots) {
+	struct Monomial {
+		GiNaC::numeric coefficient;
+		int numerator;
+		int denominator;
+	};
+
+	const GiNaC::ex difference = GiNaC::expand(lhs - rhs);
+	std::vector<Monomial> monomials;
+	int commonDenominator = 1;
+
+	for (const GiNaC::ex & term : additiveTerms(difference)) {
+		GiNaC::numeric coefficient;
+		GiNaC::numeric exponent;
+		if (!extractRationalMonomial(term, variable, coefficient, exponent))
+			return false;
+		if (!coefficient.is_rational() || !exponent.is_rational())
+			return false;
+
+		const int numerator = exponent.numer().to_int();
+		const int denominator = exponent.denom().to_int();
+		if (denominator <= 0)
+			return false;
+		commonDenominator = leastCommonMultiple(commonDenominator, denominator);
+		monomials.push_back({coefficient, numerator, denominator});
+	}
+
+	// q == 1 means the ordinary polynomial path should have handled it.
+	if (commonDenominator <= 1 || commonDenominator > 64)
+		return false;
+
+	const GiNaC::symbol substitution("radical_substitution");
+	GiNaC::ex polynomial(0);
+	for (const Monomial & monomial : monomials) {
+		const int power = monomial.numerator
+			* (commonDenominator / monomial.denominator);
+		if (power < 0)
+			return false;
+		polynomial += GiNaC::ex(monomial.coefficient)
+			* GiNaC::pow(substitution, power);
+	}
+	polynomial = polynomial.expand();
+	if (polynomial.is_zero())
+		return false;
+
+	Polynomial info;
+	if (!extractPolynomial(polynomial, substitution, info))
+		return false;
+	if (info.degree == 0) {
+		roots.clear();
+		return true;
+	}
+
+	std::vector<GiNaC::ex> substitutedRoots;
+	if (!solvePurePower(info, substitutedRoots)
+	    && !solveByFactoring(polynomial, substitution, substitutedRoots))
+		return false;
+
+	for (const GiNaC::ex & candidate : substitutedRoots) {
+		// For an even q, x^(1/q) is the principal (non-negative) root, so a
+		// negative u does not correspond to the value that was substituted.
+		if (commonDenominator % 2 == 0 && approximateValue(candidate) < 0)
+			continue;
+		roots.push_back(
+			GiNaC::expand(GiNaC::pow(candidate, commonDenominator)));
+	}
+	return true;
+}
+
+// Solves equations with exactly one square-root term by isolating it,
+// squaring both sides, and discarding roots that do not satisfy the original
+// equation.
+bool solveBySingleRadical(const GiNaC::ex & lhs,
+                          const GiNaC::ex & rhs,
+                          const GiNaC::symbol & variable,
+                          std::vector<GiNaC::ex> & roots) {
+	const GiNaC::ex difference = GiNaC::expand(lhs - rhs);
+
+	bool foundRadical = false;
+	GiNaC::ex radicalCoefficient(1);
+	GiNaC::ex radicand(0);
+	GiNaC::ex remainder(0);
+
+	for (const GiNaC::ex & term : additiveTerms(difference)) {
+		if (!containsSquareRoot(term, variable)) {
+			remainder += term;
+			continue;
+		}
+
+		GiNaC::ex coefficient;
+		GiNaC::ex base;
+		if (!extractSquareRootTerm(term, variable, coefficient, base))
+			return false;
+		if (foundRadical)
+			return false;
+		if (!base.is_polynomial(variable))
+			return false;
+		foundRadical = true;
+		radicalCoefficient = coefficient;
+		radicand = base;
+	}
+
+	if (!foundRadical)
+		return false;
+
+	// c*sqrt(S) + r = 0  =>  c^2*S - r^2 = 0.
+	const GiNaC::ex squared = GiNaC::expand(
+		radicand * radicalCoefficient * radicalCoefficient
+		- remainder * remainder);
+	if (squared.is_zero())
+		return false;
+
+	Polynomial info;
+	if (!extractPolynomial(squared, variable, info))
+		return false;
+	if (info.degree == 0) {
+		roots.clear();
+		return true;
+	}
+	if (!solvePurePower(info, roots)
+	    && !solveByFactoring(squared, variable, roots))
+		return false;
+
+	std::vector<GiNaC::ex> valid;
+	for (const GiNaC::ex & candidate : roots) {
+		if (satisfiesOriginalEquation(difference, variable, candidate))
+			valid.push_back(candidate);
+	}
+	roots.swap(valid);
+	return true;
+}
+
+// Reads a term as coefficient * base^exponent, where the base is a positive
+// numeric constant other than one and the exponent contains the variable.
+bool extractExponentialTerm(const GiNaC::ex & term,
+                            const GiNaC::symbol & variable,
+                            GiNaC::ex & coefficient,
+                            GiNaC::numeric & base,
+                            GiNaC::ex & exponent) {
+	coefficient = GiNaC::ex(1);
+	GiNaC::ex power;
+	bool foundPower = false;
+
+	if (GiNaC::is_a<GiNaC::power>(term)) {
+		power = term;
+		foundPower = true;
+	} else if (GiNaC::is_a<GiNaC::mul>(term)) {
+		for (std::size_t i = 0; i < term.nops(); ++i) {
+			const GiNaC::ex & factor = term.op(i);
+			if (factor.has(variable)) {
+				if (foundPower || !GiNaC::is_a<GiNaC::power>(factor))
+					return false;
+				power = factor;
+				foundPower = true;
+			} else {
+				if (!GiNaC::is_a<GiNaC::numeric>(factor))
+					return false;
+				coefficient *= factor;
+			}
+		}
+	}
+
+	if (!foundPower || !GiNaC::is_a<GiNaC::power>(power))
+		return false;
+	if (!power.op(1).has(variable))
+		return false;
+	if (!GiNaC::is_a<GiNaC::numeric>(power.op(0)))
+		return false;
+
+	const GiNaC::numeric candidate
+		= GiNaC::ex_to<GiNaC::numeric>(power.op(0));
+	if (!candidate.is_rational() || !candidate.is_positive()
+	    || candidate.is_equal(GiNaC::numeric(1)))
+		return false;
+
+	base = candidate;
+	exponent = power.op(1);
+	return true;
+}
+
+// Finds the exact integer n with base^n == value for positive rational values
+// and a base other than one. Searching by repeated exact multiplication keeps
+// the result an integer without any floating-point approximation.
+bool integerPowerExponent(const GiNaC::numeric & base,
+                          const GiNaC::numeric & value,
+                          int & exponent) {
+	if (!base.is_rational() || !value.is_rational()
+	    || !base.is_positive() || !value.is_positive())
+		return false;
+
+	const GiNaC::numeric one(1);
+	if (value.is_equal(one)) {
+		exponent = 0;
+		return true;
+	}
+
+	const bool forward
+		= (base.compare(one) > 0) == (value.compare(one) > 0);
+	const GiNaC::numeric step
+		= base.compare(one) > 0 ? base : one / base;
+	const GiNaC::numeric target
+		= value.compare(one) > 0 ? value : one / value;
+
+	GiNaC::numeric current(one);
+	const int limit = 10000;
+	for (int magnitude = 1; magnitude <= limit; ++magnitude) {
+		current = current * step;
+		if (current.is_equal(target)) {
+			exponent = forward ? magnitude : -magnitude;
+			return true;
+		}
+		if (current.compare(target) > 0)
+			return false;
+	}
+	return false;
+}
+
+// Solves a^x = c and a^(linear in x) = c for a positive numeric base other
+// than one. A non-positive c has no real solution, and a non-linear exponent
+// is left to the caller as an unsolved relation.
+bool solveConstantBaseExponential(const GiNaC::ex & lhs,
+                                  const GiNaC::ex & rhs,
+                                  const GiNaC::symbol & variable,
+                                  std::vector<GiNaC::ex> & roots) {
+	const GiNaC::ex difference = GiNaC::expand(lhs - rhs);
+
+	bool foundExponential = false;
+	GiNaC::ex coefficient(1);
+	GiNaC::numeric base;
+	GiNaC::ex exponent;
+	GiNaC::ex constant(0);
+
+	for (const GiNaC::ex & term : additiveTerms(difference)) {
+		if (!term.has(variable)) {
+			if (!GiNaC::is_a<GiNaC::numeric>(term))
+				return false;
+			constant += term;
+			continue;
+		}
+
+		GiNaC::ex termCoefficient;
+		GiNaC::numeric termBase;
+		GiNaC::ex termExponent;
+		if (!extractExponentialTerm(term, variable, termCoefficient,
+		                            termBase, termExponent))
+			return false;
+		if (foundExponential)
+			return false;
+
+		foundExponential = true;
+		coefficient = termCoefficient;
+		base = termBase;
+		exponent = termExponent;
+	}
+
+	if (!foundExponential)
+		return false;
+
+	Polynomial exponentPolynomial;
+	if (!extractPolynomial(exponent, variable, exponentPolynomial)
+	    || exponentPolynomial.degree != 1)
+		return false;
+
+	const GiNaC::ex target = (-constant / coefficient).eval();
+	GiNaC::numeric targetValue;
+	if (!rationalNumeric(target, targetValue))
+		return false;
+	if (!targetValue.is_positive()) {
+		roots.clear();
+		return true;
+	}
+
+	GiNaC::ex logarithm;
+	int integerExponent = 0;
+	if (integerPowerExponent(base, targetValue, integerExponent))
+		logarithm = GiNaC::ex(integerExponent);
+	else
+		logarithm = GiNaC::log(target) / GiNaC::log(GiNaC::ex(base));
+
+	const GiNaC::ex root = ((logarithm - exponentPolynomial.coefficients[0])
+	                        / exponentPolynomial.coefficients[1]).eval();
+	roots.push_back(root);
+	return true;
+}
+
 // Extracts the numeric coefficient of a single expanded term by setting every
 // free variable to one. Returns false when the coefficient is not rational.
 bool numericCoefficient(const GiNaC::ex & term,
@@ -1057,9 +1482,14 @@ EquationResult solveUnivariate(const GiNaC::ex & lhs,
 		return Identity{};
 
 	SolutionSet solutions{variable, {}, {}};
-	if (solveCore(lhs, rhs, variable, solutions)
-	    == CoreStatus::Unsupported)
-		return Relation{lhs, rhs};
+	if (solveCore(lhs, rhs, variable, solutions) == CoreStatus::Unsupported) {
+		std::vector<GiNaC::ex> roots;
+		if (!solveByRationalSubstitution(lhs, rhs, variable, roots)
+		    && !solveBySingleRadical(lhs, rhs, variable, roots)
+		    && !solveConstantBaseExponential(lhs, rhs, variable, roots))
+			return Relation{lhs, rhs};
+		solutions.solutions = roots;
+	}
 
 	normalizeSolutionSet(solutions);
 	if (solutions.solutions.empty() && solutions.families.empty())
@@ -1166,6 +1596,26 @@ bool printPiMultiple(std::ostream & out, const GiNaC::ex & value) {
 	return true;
 }
 
+// True when a product factor is a power with a negative numeric exponent, such
+// as log(3)^(-1). Those factors are printed as a division instead of a
+// negative power.
+bool isNegativePowerFactor(const GiNaC::ex & factor) {
+	if (!GiNaC::is_a<GiNaC::power>(factor))
+		return false;
+	if (!GiNaC::is_a<GiNaC::numeric>(factor.op(1)))
+		return false;
+	return GiNaC::ex_to<GiNaC::numeric>(factor.op(1)).is_negative();
+}
+
+void printSolutionFactor(std::ostream & out, const GiNaC::ex & factor) {
+	const bool parenthesize = GiNaC::is_a<GiNaC::add>(factor);
+	if (parenthesize)
+		out << '(';
+	printSolutionValue(out, factor);
+	if (parenthesize)
+		out << ')';
+}
+
 void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 	if (printPiMultiple(out, value))
 		return;
@@ -1186,6 +1636,17 @@ void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 	if (negative)
 		coefficient = -coefficient;
 
+	std::vector<GiNaC::ex> numerator;
+	std::vector<GiNaC::ex> denominator;
+	for (std::size_t i = 0; i < count; ++i) {
+		const GiNaC::ex & factor = value.op(i);
+		if (isNegativePowerFactor(factor))
+			denominator.push_back(
+				GiNaC::pow(factor.op(0), -factor.op(1)));
+		else
+			numerator.push_back(factor);
+	}
+
 	if (negative)
 		out << '-';
 
@@ -1195,16 +1656,22 @@ void printSolutionProduct(std::ostream & out, const GiNaC::ex & value) {
 		wrote = true;
 	}
 
-	for (std::size_t i = 0; i < count; ++i) {
+	for (const GiNaC::ex & factor : numerator) {
 		if (wrote)
 			out << '*';
-		const GiNaC::ex & factor = value.op(i);
-		const bool parenthesize = GiNaC::is_a<GiNaC::add>(factor);
-		if (parenthesize)
-			out << '(';
-		printSolutionValue(out, factor);
-		if (parenthesize)
-			out << ')';
+		printSolutionFactor(out, factor);
+		wrote = true;
+	}
+
+	if (!denominator.empty()) {
+		if (!wrote)
+			out << '1';
+		out << '/';
+		for (std::size_t i = 0; i < denominator.size(); ++i) {
+			if (i > 0)
+				out << '*';
+			printSolutionFactor(out, denominator[i]);
+		}
 		wrote = true;
 	}
 

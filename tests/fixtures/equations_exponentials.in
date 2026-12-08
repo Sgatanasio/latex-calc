@@ -1,0 +1,10 @@
+% Constant-base exponential equations (ticket 6 acceptance)
+2^x=8;
+10^x=100;
+2^x=-1;
+2^{x+1}=8;
+3^{2x-1}=9;
+2^{x^2}=8;
+3^x=2;
+2^x=1/8;
+8=2^x;
