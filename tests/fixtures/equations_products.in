@@ -1,0 +1,3 @@
+% Product equations split into their factors (ticket 8 acceptance)
+(x-1)\e^x=0;
+\sin(x)\cos(x)=0;
