@@ -1,0 +1,5 @@
+% floor, ceil, and round with a constant right-hand side (ticket 11)
+\floor(x)=0;
+\ceil(x)=0;
+\round(x)=0;
+\floor(2x)=0;

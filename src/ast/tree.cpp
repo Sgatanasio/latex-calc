@@ -13,6 +13,47 @@
 
 namespace {
 
+// floor, ceil, and round stay symbolic when their argument is not a number,
+// so the solver can invert them. GiNaC has no built-in step functions, so each
+// one is registered as an ordinary one-argument function.
+unsigned floorSerial = GiNaC::function::register_new(
+	GiNaC::function_options("floor", 1));
+unsigned ceilSerial = GiNaC::function::register_new(
+	GiNaC::function_options("ceil", 1));
+unsigned roundSerial = GiNaC::function::register_new(
+	GiNaC::function_options("round", 1));
+
+GiNaC::ex stepFunction(const std::string & name, const GiNaC::ex & argument) {
+	if (name == "floor")
+		return GiNaC::function(floorSerial, argument);
+	if (name == "ceil")
+		return GiNaC::function(ceilSerial, argument);
+	return GiNaC::function(roundSerial, argument);
+}
+
+// Exact floor of a real numeric. Non-rational reals (floats) go through CLN
+// too, so the result is always an integer rather than a floating value.
+GiNaC::numeric floorNumeric(const GiNaC::numeric & value) {
+	if (value.is_integer())
+		return value;
+	if (!value.is_real())
+		return GiNaC::numeric(std::floor(value.to_double()));
+	const cln::cl_R real = cln::the<cln::cl_R>(value.to_cl_N());
+	return GiNaC::numeric(cln::cl_N(cln::floor1(real)));
+}
+
+GiNaC::numeric ceilNumeric(const GiNaC::numeric & value) {
+	return -floorNumeric(-value);
+}
+
+// std::round's rule: half away from zero.
+GiNaC::numeric roundNumeric(const GiNaC::numeric & value) {
+	const GiNaC::numeric half(1, 2);
+	if (value.is_negative())
+		return -floorNumeric(-value + half);
+	return floorNumeric(value + half);
+}
+
 GiNaC::numeric parseDecimalLiteral(const std::string & literal) {
 	const std::size_t expPos = literal.find_first_of("eE");
 	const std::string mantissa = (expPos == std::string::npos)
@@ -526,15 +567,18 @@ GiNaC::ex CallNode::evaluate() const {
 
 	if (this->_name == "abs")
 		return GiNaC::abs(args[0]);
-	if (this->_name == "floor")
-		return GiNaC::numeric(std::floor(
-			GiNaC::ex_to<GiNaC::numeric>(args[0]).to_double()));
-	if (this->_name == "ceil")
-		return GiNaC::numeric(std::ceil(
-			GiNaC::ex_to<GiNaC::numeric>(args[0]).to_double()));
-	if (this->_name == "round")
-		return GiNaC::numeric(std::round(
-			GiNaC::ex_to<GiNaC::numeric>(args[0]).to_double()));
+	if (this->_name == "floor" || this->_name == "ceil"
+	    || this->_name == "round") {
+		if (!GiNaC::is_a<GiNaC::numeric>(args[0]))
+			return stepFunction(this->_name, args[0]);
+		const GiNaC::numeric & value
+			= GiNaC::ex_to<GiNaC::numeric>(args[0]);
+		if (this->_name == "floor")
+			return floorNumeric(value);
+		if (this->_name == "ceil")
+			return ceilNumeric(value);
+		return roundNumeric(value);
+	}
 
 	if (this->_name == "gcd")
 		return GiNaC::gcd(args[0], args[1]);

@@ -1,0 +1,4 @@
+% Integer fixed points of floor, ceil, and round (ticket 11)
+\floor(x)=x;
+\ceil(x)=x;
+\round(x)=x;

@@ -1082,6 +1082,9 @@ enum class AtomKind {
 	None,
 	Abs,
 	Exp,
+	Floor,
+	Ceil,
+	Round,
 	Log,
 	Log10,
 	Log2,
@@ -1185,6 +1188,18 @@ bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 		atom = Atom{AtomKind::Exp, argument, {}};
 		return true;
 	}
+	if (namedFunction(expression, "floor", argument)) {
+		atom = Atom{AtomKind::Floor, argument, {}};
+		return true;
+	}
+	if (namedFunction(expression, "ceil", argument)) {
+		atom = Atom{AtomKind::Ceil, argument, {}};
+		return true;
+	}
+	if (namedFunction(expression, "round", argument)) {
+		atom = Atom{AtomKind::Round, argument, {}};
+		return true;
+	}
 	if (namedFunction(expression, "log", argument)) {
 		atom = Atom{AtomKind::Log, argument, {}};
 		return true;
@@ -1232,6 +1247,33 @@ bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 	return detectSquareRootProduct(expression, atom);
 }
 
+struct AtomCandidate {
+	GiNaC::ex expression;
+	Atom atom;
+};
+
+// Collects every function atom in the expression, innermost occurrences
+// included, whose argument depends on the solved variable.
+void collectAtomCandidates(const GiNaC::ex & expression,
+                           const GiNaC::symbol & variable,
+                           std::vector<AtomCandidate> & out) {
+	Atom atom;
+	if (detectAtom(expression, atom) && atom.kind != AtomKind::None
+	    && atom.argument.has(variable)) {
+		bool duplicate = false;
+		for (const AtomCandidate & existing : out) {
+			if (existing.expression.is_equal(expression)) {
+				duplicate = true;
+				break;
+			}
+		}
+		if (!duplicate)
+			out.push_back(AtomCandidate{expression, atom});
+	}
+	for (std::size_t i = 0; i < expression.nops(); ++i)
+		collectAtomCandidates(expression.op(i), variable, out);
+}
+
 enum class InversionResult { Ok, Empty, Unsupported };
 
 bool rangeRequired(AtomKind kind) {
@@ -1269,6 +1311,11 @@ InversionResult invertAtom(const Atom & atom, const GiNaC::ex & constant,
 	switch (atom.kind) {
 	case AtomKind::Abs:
 		// Absolute values are branched on sign by solveAbsoluteValue.
+		return InversionResult::Unsupported;
+	case AtomKind::Floor:
+	case AtomKind::Ceil:
+	case AtomKind::Round:
+		// Step functions are solved as ranges by solveStepFunction.
 		return InversionResult::Unsupported;
 	case AtomKind::Exp:
 		if (std::isnan(value) || value <= 0)
@@ -1368,6 +1415,9 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 bool filterSingleAtomDomain(SolutionSet & part, const Atom & atom,
                             const GiNaC::symbol & variable);
 
+bool atomDomainHolds(const Atom & atom, const GiNaC::ex & solution,
+                     const GiNaC::symbol & variable);
+
 void appendSolutions(SolutionSet & target, const SolutionSet & source) {
 	target.solutions.insert(target.solutions.end(),
 	                        source.solutions.begin(),
@@ -1381,6 +1431,66 @@ void appendSolutions(SolutionSet & target, const SolutionSet & source) {
 	target.exclusions.insert(target.exclusions.end(),
 	                         source.exclusions.begin(),
 	                         source.exclusions.end());
+}
+
+// \e is exp(1), so GiNaC keeps \e^w as exp(1)^w. Rewriting it to exp(w) is
+// exact and exposes the exponential atom to the solver.
+GiNaC::ex rewriteExponentialBase(const GiNaC::ex & expression) {
+	static const GiNaC::ex e = GiNaC::exp(GiNaC::ex(1));
+	return expression.subs(
+		GiNaC::pow(e, GiNaC::wild(0)) == GiNaC::exp(GiNaC::wild(0)));
+}
+
+// Splits a product equation A*B*...=0 into the union of its factors'
+// solutions. Only a fully solvable product is accepted; otherwise nothing is
+// appended so the caller can keep looking for another strategy.
+CoreStatus solveByProduct(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+                          const GiNaC::symbol & variable, SolutionSet & out) {
+	const GiNaC::ex difference = lhs - rhs;
+	if (!GiNaC::is_a<GiNaC::mul>(difference))
+		return CoreStatus::Unsupported;
+
+	SolutionSet combined{variable, {}, {}, {}};
+	std::vector<AtomCandidate> atoms;
+	bool foundFactor = false;
+	for (std::size_t i = 0; i < difference.nops(); ++i) {
+		const GiNaC::ex & factor = difference.op(i);
+		// A numeric factor is never zero in a product that did not collapse
+		// to zero, so it contributes no solution.
+		if (GiNaC::is_a<GiNaC::numeric>(factor))
+			continue;
+		foundFactor = true;
+		collectAtomCandidates(factor, variable, atoms);
+		SolutionSet part{variable, {}, {}, {}};
+		if (solveCore(factor, GiNaC::ex(0), variable, part)
+		    == CoreStatus::Unsupported)
+			return CoreStatus::Unsupported;
+		appendSolutions(combined, part);
+	}
+
+	if (!foundFactor)
+		return CoreStatus::Unsupported;
+
+	// A root of one factor is only a root of the product when every other
+	// factor is defined there. Families are left untouched: deciding which
+	// members survive a restricted domain needs exclusions, which the
+	// SolutionSet does not model yet.
+	std::vector<GiNaC::ex> kept;
+	for (const GiNaC::ex & solution : combined.solutions) {
+		bool inDomain = true;
+		for (const AtomCandidate & atom : atoms) {
+			if (!atomDomainHolds(atom.atom, solution, variable)) {
+				inDomain = false;
+				break;
+			}
+		}
+		if (inDomain)
+			kept.push_back(solution);
+	}
+	combined.solutions.swap(kept);
+
+	appendSolutions(out, combined);
+	return CoreStatus::Solved;
 }
 
 CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
@@ -1746,6 +1856,108 @@ CoreStatus solveAbsoluteValue(const Atom & atom,
 	return CoreStatus::Solved;
 }
 
+bool isStepFunction(AtomKind kind) {
+	return kind == AtomKind::Floor || kind == AtomKind::Ceil
+		|| kind == AtomKind::Round;
+}
+
+// Solves floor/ceil/round(u) = c. A step function only takes integer values,
+// so a non-integer c leaves the set empty. For an integer c the equation is a
+// range on u: [c, c+1) for floor, (c-1, c] for ceil, and [c-1/2, c+1/2) for
+// round (half away from zero). A linear u is inverted into an interval for the
+// variable. The fixed point u = u is instead exactly the integer family u = k.
+CoreStatus solveStepFunction(const Atom & atom, const GiNaC::ex & constant,
+                             const GiNaC::symbol & variable,
+                             SolutionSet & out) {
+	if (hasParameter(constant))
+		return CoreStatus::Unsupported;
+
+	if (atom.argument.is_equal(constant)) {
+		Polynomial info;
+		if (!extractPolynomial(atom.argument, variable, info)
+		    || info.degree != 1)
+			return CoreStatus::Unsupported;
+		GiNaC::numeric slope;
+		if (!rationalNumeric(info.coefficients[1], slope)
+		    || slope.is_zero())
+			return CoreStatus::Unsupported;
+		const GiNaC::ex base
+			= (-info.coefficients[0] / info.coefficients[1]).eval();
+		const GiNaC::ex step = (1 / info.coefficients[1]).eval();
+		out.families.push_back(SolutionFamily{base, step});
+		return CoreStatus::Solved;
+	}
+
+	GiNaC::numeric target;
+	if (!rationalNumeric(constant, target))
+		return CoreStatus::Unsupported;
+	if (!target.is_integer())
+		return CoreStatus::Solved;
+
+	Interval argumentRange;
+	argumentRange.hasLower = true;
+	argumentRange.hasUpper = true;
+	switch (atom.kind) {
+	case AtomKind::Floor:
+		argumentRange.lower = constant;
+		argumentRange.lowerClosed = true;
+		argumentRange.upper = (constant + 1).eval();
+		argumentRange.upperClosed = false;
+		break;
+	case AtomKind::Ceil:
+		argumentRange.lower = (constant - 1).eval();
+		argumentRange.lowerClosed = false;
+		argumentRange.upper = constant;
+		argumentRange.upperClosed = true;
+		break;
+	case AtomKind::Round:
+		argumentRange.lower
+			= (constant - GiNaC::numeric(1, 2)).eval();
+		argumentRange.lowerClosed = true;
+		argumentRange.upper
+			= (constant + GiNaC::numeric(1, 2)).eval();
+		argumentRange.upperClosed = false;
+		break;
+	default:
+		return CoreStatus::Unsupported;
+	}
+
+	Polynomial info;
+	if (!extractPolynomial(atom.argument, variable, info))
+		return CoreStatus::Unsupported;
+	if (info.degree == 0) {
+		if (intervalContains(argumentRange, info.coefficients[0]))
+			out.intervals.push_back(allRealsInterval());
+		return CoreStatus::Solved;
+	}
+	if (info.degree != 1)
+		return CoreStatus::Unsupported;
+
+	const GiNaC::ex slope = info.coefficients[1];
+	const GiNaC::ex intercept = info.coefficients[0];
+	GiNaC::numeric slopeValue;
+	if (!rationalNumeric(slope, slopeValue) || slopeValue.is_zero())
+		return CoreStatus::Unsupported;
+
+	Interval result;
+	result.hasLower = true;
+	result.hasUpper = true;
+	if (slopeValue.is_positive()) {
+		result.lower = ((argumentRange.lower - intercept) / slope).eval();
+		result.lowerClosed = argumentRange.lowerClosed;
+		result.upper = ((argumentRange.upper - intercept) / slope).eval();
+		result.upperClosed = argumentRange.upperClosed;
+	} else {
+		result.lower = ((argumentRange.upper - intercept) / slope).eval();
+		result.lowerClosed = argumentRange.upperClosed;
+		result.upper = ((argumentRange.lower - intercept) / slope).eval();
+		result.upperClosed = argumentRange.lowerClosed;
+	}
+	if (!intervalIsEmpty(result))
+		out.intervals.push_back(result);
+	return CoreStatus::Solved;
+}
+
 CoreStatus solveSameFunction(const Atom & left, const Atom & right,
                              const GiNaC::symbol & variable,
                              SolutionSet & out) {
@@ -1788,6 +2000,74 @@ CoreStatus solveSameFunction(const Atom & left, const Atom & right,
 	return CoreStatus::Solved;
 }
 
+// Solves equations that are polynomial in a single function atom u, such as
+// exp(x)^2 - 3*exp(x) + 2 = 0 or sin(x)^2 = 1/4. The polynomial is solved in u
+// and each root is fed back through the inversion machinery, which also
+// produces periodic families for trigonometric atoms.
+CoreStatus solvePolynomialInAtom(const GiNaC::ex & lhs,
+                                 const GiNaC::ex & rhs,
+                                 const GiNaC::symbol & variable,
+                                 SolutionSet & out) {
+	const GiNaC::ex difference = GiNaC::expand(lhs - rhs);
+	std::vector<AtomCandidate> candidates;
+	collectAtomCandidates(difference, variable, candidates);
+
+	const GiNaC::symbol substitution("__u");
+	for (const AtomCandidate & candidate : candidates) {
+		GiNaC::ex substituted
+			= difference.subs(candidate.expression == substitution);
+
+		if (candidate.atom.kind == AtomKind::Exp) {
+			// exp(n*argument) is exp(argument)^n, so every positive
+			// integer multiple of the same exponent still belongs to
+			// the polynomial in the atom.
+			for (const AtomCandidate & other : candidates) {
+				if (other.atom.kind != AtomKind::Exp)
+					continue;
+				const GiNaC::ex ratio
+					= (other.atom.argument
+					   / candidate.atom.argument).expand().eval();
+				GiNaC::numeric power;
+				if (!rationalNumeric(ratio, power)
+				    || !power.is_integer() || !power.is_positive())
+					continue;
+				substituted = substituted.subs(
+					other.expression
+					== GiNaC::pow(substitution, power));
+			}
+		}
+
+		if (substituted.has(variable))
+			continue;
+
+		Polynomial info;
+		if (!extractPolynomial(substituted, substitution, info)
+		    || info.degree < 1)
+			continue;
+
+		std::vector<GiNaC::ex> roots;
+		if (!solvePurePower(info, roots)
+		    && !solveByFactoring(substituted, substitution, roots))
+			continue;
+
+		SolutionSet part{variable, {}, {}, {}};
+		bool solved = true;
+		for (const GiNaC::ex & root : roots) {
+			if (invertBranch(candidate.atom, root, variable, part)
+			    == CoreStatus::Unsupported) {
+				solved = false;
+				break;
+			}
+		}
+		if (!solved)
+			continue;
+
+		appendSolutions(out, part);
+		return CoreStatus::Solved;
+	}
+	return CoreStatus::Unsupported;
+}
+
 bool solveLinear(const GiNaC::ex & difference,
                  const GiNaC::symbol & variable, SolutionSet & out) {
 	const GiNaC::ex coefficient = difference.coeff(variable, 1);
@@ -1823,8 +2103,14 @@ bool solveLinear(const GiNaC::ex & difference,
 	return true;
 }
 
-CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+CoreStatus solveCore(const GiNaC::ex & rawLhs, const GiNaC::ex & rawRhs,
                      const GiNaC::symbol & variable, SolutionSet & out) {
+	const GiNaC::ex lhs = rewriteExponentialBase(rawLhs);
+	const GiNaC::ex rhs = rewriteExponentialBase(rawRhs);
+
+	if (solveByProduct(lhs, rhs, variable, out) == CoreStatus::Solved)
+		return CoreStatus::Solved;
+
 	const GiNaC::ex difference = (lhs - rhs).expand();
 	if (difference.is_zero())
 		return CoreStatus::Unsupported;
@@ -1874,13 +2160,17 @@ CoreStatus solveCore(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 		return solveAbsoluteValue(left, rhs, variable, out);
 	if (rightAtom && right.kind == AtomKind::Abs)
 		return solveAbsoluteValue(right, lhs, variable, out);
+	if (leftAtom && isStepFunction(left.kind))
+		return solveStepFunction(left, rhs, variable, out);
+	if (rightAtom && isStepFunction(right.kind))
+		return solveStepFunction(right, lhs, variable, out);
 	if (leftAtom && rhsFree)
 		return invertBranch(left, rhs, variable, out);
 	if (rightAtom && lhsFree)
 		return invertBranch(right, lhs, variable, out);
 	if (leftAtom && rightAtom && left.kind == right.kind)
 		return solveSameFunction(left, right, variable, out);
-	return CoreStatus::Unsupported;
+	return solvePolynomialInAtom(lhs, rhs, variable, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -2379,6 +2669,33 @@ bool mergeFamilyPair(std::vector<SolutionFamily> & families) {
 			if (doubled.is_integer() && !value.is_integer()) {
 				families[i].step
 					= (families[i].step / 2).eval();
+				// Both bases describe the same coset. Reduce the kept
+				// base into [0, step) so the printed family does not
+				// depend on the order the branches happened to arrive
+				// in.
+				const GiNaC::ex turns
+					= (families[i].base / families[i].step).eval();
+				if (GiNaC::is_a<GiNaC::numeric>(turns)) {
+					const GiNaC::numeric & value
+						= GiNaC::ex_to<GiNaC::numeric>(turns);
+					if (value.is_rational()) {
+						// Exact floor of a rational;
+						// numeric::to_int is only
+						// reliable for integers.
+						const long numerator
+							= value.numer().to_int();
+						const long denominator
+							= value.denom().to_int();
+						long whole = numerator / denominator;
+						if (numerator % denominator != 0
+						    && numerator < 0)
+							--whole;
+						families[i].base
+							= (families[i].base
+							   - families[i].step
+							     * whole).eval();
+					}
+				}
 				families.erase(families.begin()
 				               + static_cast<std::ptrdiff_t>(j));
 				return true;
