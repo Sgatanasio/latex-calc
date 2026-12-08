@@ -1450,7 +1450,7 @@ CoreStatus solveByProduct(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 	if (!GiNaC::is_a<GiNaC::mul>(difference))
 		return CoreStatus::Unsupported;
 
-	SolutionSet combined{variable, {}, {}, {}};
+	SolutionSet combined{variable, {}, {}, {}, {}};
 	std::vector<AtomCandidate> atoms;
 	bool foundFactor = false;
 	for (std::size_t i = 0; i < difference.nops(); ++i) {
@@ -1461,7 +1461,7 @@ CoreStatus solveByProduct(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 			continue;
 		foundFactor = true;
 		collectAtomCandidates(factor, variable, atoms);
-		SolutionSet part{variable, {}, {}, {}};
+		SolutionSet part{variable, {}, {}, {}, {}};
 		if (solveCore(factor, GiNaC::ex(0), variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -2050,7 +2050,7 @@ CoreStatus solvePolynomialInAtom(const GiNaC::ex & lhs,
 		    && !solveByFactoring(substituted, substitution, roots))
 			continue;
 
-		SolutionSet part{variable, {}, {}, {}};
+		SolutionSet part{variable, {}, {}, {}, {}};
 		bool solved = true;
 		for (const GiNaC::ex & root : roots) {
 			if (invertBranch(candidate.atom, root, variable, part)
