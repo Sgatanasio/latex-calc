@@ -84,9 +84,6 @@ class ExpNode;
 
 program:
 		%empty
-		{
-			programAST.clear();
-		}
 		|	program statement
 		;
 
@@ -96,8 +93,6 @@ statement:
 			std::unique_ptr<ExpNode> expression = own($1);
 			printExpression(std::cout, expression->evaluate().eval());
 			std::cout << std::endl;
-			programAST.push_back(
-				std::make_unique<ExpressionStatement>(std::move(expression)));
 		}
 		|	exp EQUAL exp STMT_END
 		{
@@ -116,9 +111,6 @@ statement:
 				std::cout << "0=1";
 			}
 			std::cout << std::endl;
-			programAST.push_back(
-				std::make_unique<EquationStatement>(
-					std::move(lhs), std::move(rhs)));
 		}
 		|	STMT_END
 		{
