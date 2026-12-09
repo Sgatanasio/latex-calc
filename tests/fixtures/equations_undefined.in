@@ -1,0 +1,4 @@
+% An undefined side leaves the solution set empty
+\ln(0)=\ln(0);
+\ln(0)=1;
+1=\ln(0);

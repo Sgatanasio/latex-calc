@@ -110,9 +110,15 @@ statement:
 		{
 			std::unique_ptr<ExpNode> lhs = own($1);
 			std::unique_ptr<ExpNode> rhs = own($3);
-			const EquationResult result = solveEquation(
-				lhs->evaluate(), rhs->evaluate());
-			printEquationResult(std::cout, result);
+			try {
+				const EquationResult result = solveEquation(
+					lhs->evaluate(), rhs->evaluate());
+				printEquationResult(std::cout, result);
+			} catch (const std::exception &) {
+				// A side that cannot be evaluated (log(0), a pole, ...)
+				// is undefined, so the Solution set is empty.
+				std::cout << "0=1";
+			}
 			std::cout << std::endl;
 			programAST.push_back(
 				std::make_unique<EquationStatement>(
