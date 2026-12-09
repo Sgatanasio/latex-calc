@@ -1029,6 +1029,13 @@ struct Atom {
 	// For a square root written as a product of roots, each radicand keeps
 	// its own domain restriction (all radicands must be non-negative).
 	std::vector<GiNaC::ex> radicands;
+
+	Atom() = default;
+	Atom(AtomKind kind, const GiNaC::ex & argument)
+		: kind(kind), argument(argument) {}
+	Atom(AtomKind kind, const GiNaC::ex & argument,
+	     const std::vector<GiNaC::ex> & radicands)
+		: kind(kind), argument(argument), radicands(radicands) {}
 };
 
 bool namedFunction(const GiNaC::ex & expression, const std::string & name,
@@ -1100,35 +1107,35 @@ bool detectSquareRootProduct(const GiNaC::ex & expression, Atom & atom) {
 bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 	GiNaC::ex argument;
 	if (namedFunction(expression, "abs", argument)) {
-		atom = Atom{AtomKind::Abs, argument, {}};
+		atom = Atom(AtomKind::Abs, argument);
 		return true;
 	}
 	if (namedFunction(expression, "exp", argument)) {
-		atom = Atom{AtomKind::Exp, argument, {}};
+		atom = Atom(AtomKind::Exp, argument);
 		return true;
 	}
 	if (namedFunction(expression, "floor", argument)) {
-		atom = Atom{AtomKind::Floor, argument, {}};
+		atom = Atom(AtomKind::Floor, argument);
 		return true;
 	}
 	if (namedFunction(expression, "ceil", argument)) {
-		atom = Atom{AtomKind::Ceil, argument, {}};
+		atom = Atom(AtomKind::Ceil, argument);
 		return true;
 	}
 	if (namedFunction(expression, "round", argument)) {
-		atom = Atom{AtomKind::Round, argument, {}};
+		atom = Atom(AtomKind::Round, argument);
 		return true;
 	}
 	if (namedFunction(expression, "log", argument)) {
-		atom = Atom{AtomKind::Log, argument, {}};
+		atom = Atom(AtomKind::Log, argument);
 		return true;
 	}
 	if (namedLogarithm(expression, GiNaC::ex(10), argument)) {
-		atom = Atom{AtomKind::Log10, argument, {}};
+		atom = Atom(AtomKind::Log10, argument);
 		return true;
 	}
 	if (namedLogarithm(expression, GiNaC::ex(2), argument)) {
-		atom = Atom{AtomKind::Log2, argument, {}};
+		atom = Atom(AtomKind::Log2, argument);
 		return true;
 	}
 
@@ -1145,7 +1152,7 @@ bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 	};
 	for (const auto & entry : functions) {
 		if (namedFunction(expression, entry.name, argument)) {
-			atom = Atom{entry.kind, argument, {}};
+			atom = Atom(entry.kind, argument);
 			return true;
 		}
 	}
@@ -1158,7 +1165,7 @@ bool detectAtom(const GiNaC::ex & expression, Atom & atom) {
 			return true;
 		}
 		if (exponent.is_equal(GiNaC::numeric(1, 3))) {
-			atom = Atom{AtomKind::Cbrt, expression.op(0), {}};
+			atom = Atom(AtomKind::Cbrt, expression.op(0));
 			return true;
 		}
 	}
