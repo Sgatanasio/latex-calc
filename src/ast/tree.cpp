@@ -454,6 +454,15 @@ std::vector<const ExpNode *> BinaryOpNode::children() const {
 	return {this->_left.get(), this->_right.get()};
 }
 
+// Domain restrictions
+// ---------------------------------------------------------------------------
+
+void ExpNode::collectDomainRestrictions(
+	std::vector<DomainRestriction> & out) const {
+	for (const ExpNode * child : this->children())
+		child->collectDomainRestrictions(out);
+}
+
 // ---------------------------------------------------------------------------
 // Binary operators
 // ---------------------------------------------------------------------------
@@ -470,8 +479,35 @@ GiNaC::ex TimesNode::evaluate() const {
 	return this->_left->evaluate() * this->_right->evaluate();
 }
 
+void DivNode::collectDomainRestrictions(
+	std::vector<DomainRestriction> & out) const {
+	out.push_back({DomainRestriction::Kind::Nonzero,
+	               this->_right->evaluate()});
+	ExpNode::collectDomainRestrictions(out);
+}
+
 GiNaC::ex DivNode::evaluate() const {
 	return this->_left->evaluate() / this->_right->evaluate();
+}
+
+void PowerNode::collectDomainRestrictions(
+	std::vector<DomainRestriction> & out) const {
+	const GiNaC::ex exponent = this->_right->evaluate();
+	if (GiNaC::is_a<GiNaC::numeric>(exponent)) {
+		const GiNaC::numeric & power
+			= GiNaC::ex_to<GiNaC::numeric>(exponent);
+		if (power.is_negative())
+			out.push_back({DomainRestriction::Kind::Nonzero,
+			               this->_left->evaluate()});
+		if (!power.is_integer() && power.is_rational()
+		    && power.denom().is_even())
+			out.push_back({DomainRestriction::Kind::Nonnegative,
+			               this->_left->evaluate()});
+		if (!power.is_integer() && !power.is_rational())
+			out.push_back({DomainRestriction::Kind::Positive,
+			               this->_left->evaluate()});
+	}
+	ExpNode::collectDomainRestrictions(out);
 }
 
 GiNaC::ex PowerNode::evaluate() const {
@@ -522,6 +558,36 @@ std::vector<const ExpNode *> CallNode::children() const {
 	for (std::size_t i = 0; i < this->_args.size(); ++i)
 		result.push_back(this->_args[i].get());
 	return result;
+}
+
+void CallNode::collectDomainRestrictions(
+	std::vector<DomainRestriction> & out) const {
+	if (!this->_args.empty()) {
+		const GiNaC::ex argument = this->_args[0]->evaluate();
+		if (this->_name == "log" || this->_name == "ln"
+		    || this->_name == "log10" || this->_name == "log2") {
+			out.push_back({DomainRestriction::Kind::Positive, argument});
+		} else if (this->_name == "tan") {
+			out.push_back({DomainRestriction::Kind::TanPole, argument});
+		} else if (this->_name == "asin" || this->_name == "acos") {
+			out.push_back({DomainRestriction::Kind::Nonnegative,
+			               argument + 1});
+			out.push_back({DomainRestriction::Kind::Nonnegative,
+			               1 - argument});
+		} else if (this->_name == "acosh") {
+			out.push_back({DomainRestriction::Kind::Nonnegative,
+			               argument - 1});
+		} else if (this->_name == "atanh") {
+			out.push_back({DomainRestriction::Kind::Positive,
+			               argument + 1});
+			out.push_back({DomainRestriction::Kind::Positive,
+			               1 - argument});
+		} else if (this->_name == "sqrt") {
+			out.push_back({DomainRestriction::Kind::Nonnegative,
+			               argument});
+		}
+	}
+	ExpNode::collectDomainRestrictions(out);
 }
 
 GiNaC::ex CallNode::evaluate() const {

@@ -2473,10 +2473,29 @@ bool tanPoleExclusions(const GiNaC::ex & argument,
 }
 
 DomainInfo analyzeDomain(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
-                         const GiNaC::symbol & variable) {
+                         const GiNaC::symbol & variable,
+                         const std::vector<DomainRestriction> & extraRestrictions) {
 	std::vector<DomainCondition> conditions;
 	collectDomainConditions(lhs, conditions);
 	collectDomainConditions(rhs, conditions);
+	for (const DomainRestriction & restriction : extraRestrictions) {
+		DomainConditionKind kind = DomainConditionKind::Nonzero;
+		switch (restriction.kind) {
+		case DomainRestriction::Kind::Nonzero:
+			kind = DomainConditionKind::Nonzero;
+			break;
+		case DomainRestriction::Kind::Positive:
+			kind = DomainConditionKind::Positive;
+			break;
+		case DomainRestriction::Kind::Nonnegative:
+			kind = DomainConditionKind::Nonnegative;
+			break;
+		case DomainRestriction::Kind::TanPole:
+			kind = DomainConditionKind::TanPole;
+			break;
+		}
+		conditions.push_back({kind, restriction.expression});
+	}
 
 	DomainInfo info;
 	info.allowed.push_back(allRealsInterval());
@@ -2906,10 +2925,12 @@ void normalizeSolutionSet(SolutionSet & set) {
 EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
                              const GiNaC::ex & rawRhs,
                              const GiNaC::symbol & variable,
+                             const std::vector<DomainRestriction> & extraRestrictions,
                              int depth = 0) {
 	const GiNaC::ex lhs = rewriteRealSquareRoots(rawLhs);
 	const GiNaC::ex rhs = rewriteRealSquareRoots(rawRhs);
-	const DomainInfo domain = analyzeDomain(lhs, rhs, variable);
+	const DomainInfo domain
+		= analyzeDomain(lhs, rhs, variable, extraRestrictions);
 	const GiNaC::ex polynomial = (lhs - rhs).expand();
 	if (polynomial.is_zero() || cancelsToZero(lhs - rhs))
 		return domainOnlyResult(domain, variable);
@@ -2925,7 +2946,7 @@ EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
 		    && clearRationalDenominator(lhs, rhs, variable, numerator,
 		                                denominator)) {
 			const EquationResult result
-				= solveUnivariate(numerator, GiNaC::ex(0), variable,
+				= solveUnivariate(numerator, GiNaC::ex(0), variable, {},
 				                  depth + 1);
 			if (const auto * set = std::get_if<SolutionSet>(&result)) {
 				solutions = *set;
@@ -3309,19 +3330,29 @@ void printInterval(std::ostream & out, const SolutionSet & set,
 
 } // namespace
 
-EquationResult solveEquation(const GiNaC::ex & rawLhs, const GiNaC::ex & rawRhs) {
+EquationResult solveEquation(const GiNaC::ex & rawLhs, const GiNaC::ex & rawRhs,
+	const std::vector<DomainRestriction> & extraRestrictions) {
 	GiNaC::ex lhs = rawLhs.eval();
 	GiNaC::ex rhs = rawRhs.eval();
 	cancelCommonAdditiveTerms(lhs, rhs);
 
 	const std::vector<GiNaC::symbol> freeVars = collectFreeVariables(lhs, rhs);
 	if (freeVars.empty()) {
-		if ((lhs - rhs).is_zero())
+		if ((lhs - rhs).is_zero()) {
+			// The sides cancelled to an Identity, but a raw Domain
+			// restriction may still bind a variable (x/x = 1).
+			std::vector<GiNaC::symbol> restrictionVars;
+			for (const DomainRestriction & restriction : extraRestrictions)
+				collectSymbols(restriction.expression, restrictionVars);
+			if (restrictionVars.size() == 1)
+				return solveUnivariate(lhs, rhs, restrictionVars[0],
+				                       extraRestrictions);
 			return Identity{};
+		}
 		return Contradiction{lhs, rhs};
 	}
 	if (freeVars.size() == 1)
-		return solveUnivariate(lhs, rhs, freeVars[0]);
+		return solveUnivariate(lhs, rhs, freeVars[0], extraRestrictions);
 
 	// Canonical monomial order is graded lexicographic with variables sorted by
 	// name, so it does not depend on the order symbols were encountered in.

@@ -7,6 +7,8 @@
 #include <variant>
 #include <vector>
 
+#include "ast/tree.hpp"
+
 struct Identity {};
 
 struct Contradiction {
@@ -59,7 +61,10 @@ using EquationResult = std::variant<Identity, Contradiction, Relation, SolutionS
 
 // Simplifies both sides of an equation, cancels common additive terms,
 // and dispatches on the number of remaining free variables.
-EquationResult solveEquation(const GiNaC::ex & lhs, const GiNaC::ex & rhs);
+// `extraRestrictions` are Domain restrictions collected from the raw input
+// tree before evaluation could cancel them away.
+EquationResult solveEquation(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
+	const std::vector<DomainRestriction> & extraRestrictions);
 
 // Prints an EquationResult in simplest form.
 void printEquationResult(std::ostream & out, const EquationResult & result);

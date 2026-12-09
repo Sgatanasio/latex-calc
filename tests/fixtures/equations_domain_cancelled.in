@@ -1,0 +1,5 @@
+% Domain holes survive GiNaC cancellation of the raw input tree
+x/x=1;
+(x-1)/(x-1)=1;
+\ln(x)/\ln(x)=1;
+1/x=1/x;

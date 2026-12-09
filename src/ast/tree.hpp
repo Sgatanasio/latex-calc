@@ -9,6 +9,15 @@
 #include <utility>
 #include <vector>
 
+// A Domain restriction implied by the raw input tree. Collecting them before
+// evaluation keeps restrictions that GiNaC would otherwise cancel away, such
+// as the denominator of x/x.
+struct DomainRestriction {
+	enum class Kind { Nonzero, Positive, Nonnegative, TanPole };
+	Kind kind;
+	GiNaC::ex expression;
+};
+
 // Returns the same GiNaC symbol for the same name, so equal variables can
 // be combined by GiNaC's simplifier.
 GiNaC::ex internedSymbol(const std::string & name);
@@ -29,6 +38,11 @@ class ExpNode {
 
 		// Direct children, in display order.
 		virtual std::vector<const ExpNode *> children() const = 0;
+
+		// Appends the Domain restrictions this subtree implies (non-zero
+		// denominators, positive logarithm arguments, ...).
+		virtual void collectDomainRestrictions(
+			std::vector<DomainRestriction> & out) const;
 
 		virtual GiNaC::ex evaluate() const = 0;
 };
@@ -120,6 +134,8 @@ class DivNode: public BinaryOpNode {
 		DivNode(std::unique_ptr<ExpNode> left, std::unique_ptr<ExpNode> right)
 			: BinaryOpNode(std::move(left), std::move(right), "/") {}
 
+		void collectDomainRestrictions(
+			std::vector<DomainRestriction> & out) const override;
 		GiNaC::ex evaluate() const override;
 };
 
@@ -129,6 +145,8 @@ class PowerNode: public BinaryOpNode {
 		PowerNode(std::unique_ptr<ExpNode> left, std::unique_ptr<ExpNode> right)
 			: BinaryOpNode(std::move(left), std::move(right), "^") {}
 
+		void collectDomainRestrictions(
+			std::vector<DomainRestriction> & out) const override;
 		GiNaC::ex evaluate() const override;
 };
 
@@ -226,6 +244,8 @@ class CallNode: public ExpNode {
 
 		void printLabel(std::ostream & out) const override;
 		std::vector<const ExpNode *> children() const override;
+		void collectDomainRestrictions(
+			std::vector<DomainRestriction> & out) const override;
 		GiNaC::ex evaluate() const override;
 };
 

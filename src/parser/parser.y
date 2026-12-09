@@ -110,9 +110,12 @@ statement:
 		{
 			std::unique_ptr<ExpNode> lhs = own($1);
 			std::unique_ptr<ExpNode> rhs = own($3);
+			std::vector<DomainRestriction> restrictions;
 			try {
+				lhs->collectDomainRestrictions(restrictions);
+				rhs->collectDomainRestrictions(restrictions);
 				const EquationResult result = solveEquation(
-					lhs->evaluate(), rhs->evaluate());
+					lhs->evaluate(), rhs->evaluate(), restrictions);
 				printEquationResult(std::cout, result);
 			} catch (const std::exception &) {
 				// A side that cannot be evaluated (log(0), a pole, ...)
