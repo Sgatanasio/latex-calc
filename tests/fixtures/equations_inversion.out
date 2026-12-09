@@ -1,7 +1,7 @@
 x = \pi/6 + 2k\pi or x = 5\pi/6 + 2k\pi, k \in \mathbb{Z}
 x = \pi/2 + k\pi, k \in \mathbb{Z}
 x = \pi/12 - 1/2 + k\pi or x = 5\pi/12 - 1/2 + k\pi, k \in \mathbb{Z}
-x=1
+x = 1
 x = 2k\pi or x = \pi/3 + 2k\pi/3, k \in \mathbb{Z}
 0=1
 sin(x)=cos(x)

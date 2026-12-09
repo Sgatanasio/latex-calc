@@ -3365,7 +3365,7 @@ void printEquationResult(std::ostream & out, const EquationResult & result) {
 		for (const GiNaC::ex & solution : solutionSet->solutions) {
 			separate();
 			printExpression(out, solutionSet->variable);
-			out << '=';
+			out << " = ";
 			printSolutionValue(out, solution);
 		}
 		for (const Interval & interval : solutionSet->intervals) {
