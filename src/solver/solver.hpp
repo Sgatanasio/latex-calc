@@ -50,6 +50,9 @@ struct Exclusion {
 // as a Contradiction instead, so a SolutionSet always holds at least one
 // finite value, family, interval, or Exclusion.
 struct SolutionSet {
+	explicit SolutionSet(const GiNaC::symbol & variable)
+		: variable(variable) {}
+
 	GiNaC::symbol variable;
 	std::vector<GiNaC::ex> solutions;
 	std::vector<SolutionFamily> families;

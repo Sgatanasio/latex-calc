@@ -239,11 +239,25 @@ bool solveByFactoring(const GiNaC::ex & polynomial,
 	return true;
 }
 
+// Numeric approximation of a value, used only for ordering and range checks.
+// Returns NaN when the value has no real numeric approximation (a symbol or a
+// complex expression), so callers must treat NaN as incomparable.
 double approximateValue(const GiNaC::ex & value) {
 	const GiNaC::ex evaluated = value.evalf();
 	if (!GiNaC::is_a<GiNaC::numeric>(evaluated))
-		return 0;
-	return GiNaC::ex_to<GiNaC::numeric>(evaluated).to_double();
+		return std::nan("");
+	const GiNaC::numeric & number
+		= GiNaC::ex_to<GiNaC::numeric>(evaluated);
+	if (!number.is_real())
+		return std::nan("");
+	return number.to_double();
+}
+
+// Total-order key for sorting: an incomparable value sorts as zero, which
+// keeps the comparator a strict weak ordering.
+double orderingKey(const GiNaC::ex & value) {
+	const double approximate = approximateValue(value);
+	return std::isnan(approximate) ? 0 : approximate;
 }
 
 void sortAndDeduplicate(std::vector<GiNaC::ex> & roots) {
@@ -262,7 +276,7 @@ void sortAndDeduplicate(std::vector<GiNaC::ex> & roots) {
 
 	std::stable_sort(unique.begin(), unique.end(),
 		[](const GiNaC::ex & a, const GiNaC::ex & b) {
-			return approximateValue(a) < approximateValue(b);
+			return orderingKey(a) < orderingKey(b);
 		});
 	roots.swap(unique);
 }
@@ -300,11 +314,11 @@ bool isPointInterval(const Interval & interval) {
 		&& interval.upperClosed && interval.lower.is_equal(interval.upper);
 }
 
-int compareIntervalValues(const GiNaC::ex & a, const GiNaC::ex & b) {
+	int compareIntervalValues(const GiNaC::ex & a, const GiNaC::ex & b) {
 	if (a.is_equal(b))
 		return 0;
-	const double left = approximateValue(a);
-	const double right = approximateValue(b);
+	const double left = orderingKey(a);
+	const double right = orderingKey(b);
 	if (left < right)
 		return -1;
 	if (left > right)
@@ -326,13 +340,13 @@ bool intervalIsEmpty(const Interval & interval) {
 double intervalLowerKey(const Interval & interval) {
 	if (!interval.hasLower)
 		return -std::numeric_limits<double>::infinity();
-	return approximateValue(interval.lower);
+	return orderingKey(interval.lower);
 }
 
 double intervalUpperKey(const Interval & interval) {
 	if (!interval.hasUpper)
 		return std::numeric_limits<double>::infinity();
-	return approximateValue(interval.upper);
+	return orderingKey(interval.upper);
 }
 
 bool intervalPrecedes(const Interval & a, const Interval & b) {
@@ -1062,17 +1076,6 @@ bool hasParameter(const GiNaC::ex & expression) {
 	return expression.has(parameterSymbol());
 }
 
-double realApprox(const GiNaC::ex & value) {
-	const GiNaC::ex evaluated = value.evalf();
-	if (!GiNaC::is_a<GiNaC::numeric>(evaluated))
-		return std::nan("");
-	const GiNaC::numeric & number
-		= GiNaC::ex_to<GiNaC::numeric>(evaluated);
-	if (!number.is_real())
-		return std::nan("");
-	return number.to_double();
-}
-
 bool withinRange(double value, double low, double high) {
 	const double tolerance = 1e-10;
 	return value >= low - tolerance && value <= high + tolerance;
@@ -1302,7 +1305,7 @@ InversionResult invertAtom(const Atom & atom, const GiNaC::ex & constant,
 	if (rangeRequired(atom.kind) && hasParameter(constant))
 		return InversionResult::Unsupported;
 
-	const double value = realApprox(constant);
+	const double value = approximateValue(constant);
 	// A complex constant has no real solution. Constants carrying the
 	// periodic parameter are handled by the range checks below.
 	if (!hasParameter(constant) && std::isnan(value))
@@ -1450,7 +1453,7 @@ CoreStatus solveByProduct(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 	if (!GiNaC::is_a<GiNaC::mul>(difference))
 		return CoreStatus::Unsupported;
 
-	SolutionSet combined{variable, {}, {}, {}, {}};
+	SolutionSet combined(variable);
 	std::vector<AtomCandidate> atoms;
 	bool foundFactor = false;
 	for (std::size_t i = 0; i < difference.nops(); ++i) {
@@ -1461,7 +1464,7 @@ CoreStatus solveByProduct(const GiNaC::ex & lhs, const GiNaC::ex & rhs,
 			continue;
 		foundFactor = true;
 		collectAtomCandidates(factor, variable, atoms);
-		SolutionSet part{variable, {}, {}, {}, {}};
+		SolutionSet part(variable);
 		if (solveCore(factor, GiNaC::ex(0), variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1503,7 +1506,7 @@ CoreStatus invertBranch(const Atom & atom, const GiNaC::ex & constant,
 		return CoreStatus::Unsupported;
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}, {}, {}};
+		SolutionSet part(variable);
 		if (solveCore(atom.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -1531,7 +1534,7 @@ bool restrictedDomain(AtomKind kind) {
 }
 
 bool valueInDomain(AtomKind kind, const GiNaC::ex & value) {
-	const double number = realApprox(value);
+	const double number = approximateValue(value);
 	if (std::isnan(number))
 		return false;
 	switch (kind) {
@@ -1646,7 +1649,7 @@ bool isClearlyNonnegative(const GiNaC::ex & expression) {
 bool realRootsOf(const GiNaC::ex & expression,
                  const GiNaC::symbol & variable,
                  std::vector<GiNaC::ex> & roots) {
-	SolutionSet part{variable, {}, {}, {}, {}};
+	SolutionSet part(variable);
 	if (solveCore(expression, GiNaC::ex(0), variable, part)
 	    != CoreStatus::Solved)
 		return false;
@@ -1842,7 +1845,7 @@ CoreStatus solveAbsoluteValue(const Atom & atom,
 	for (int i = 0; i < 2; ++i) {
 		if (identityBranch >= 0 && i != identityBranch)
 			continue;
-		SolutionSet part{variable, {}, {}, {}, {}};
+		SolutionSet part(variable);
 		if (i == identityBranch) {
 			part.intervals.push_back(allRealsInterval());
 		} else if (solveCore(atom.argument, targets[i], variable, part)
@@ -1993,7 +1996,7 @@ CoreStatus solveSameFunction(const Atom & left, const Atom & right,
 	}
 
 	for (const GiNaC::ex & branch : branches) {
-		SolutionSet part{variable, {}, {}, {}, {}};
+		SolutionSet part(variable);
 		if (solveCore(left.argument, branch, variable, part)
 		    == CoreStatus::Unsupported)
 			return CoreStatus::Unsupported;
@@ -2054,7 +2057,7 @@ CoreStatus solvePolynomialInAtom(const GiNaC::ex & lhs,
 		    && !solveByFactoring(substituted, substitution, roots))
 			continue;
 
-		SolutionSet part{variable, {}, {}, {}, {}};
+		SolutionSet part(variable);
 		bool solved = true;
 		for (const GiNaC::ex & root : roots) {
 			if (invertBranch(candidate.atom, root, variable, part)
@@ -2083,7 +2086,7 @@ bool solveLinear(const GiNaC::ex & difference,
 
 	const GiNaC::ex value = (-constant / coefficient).eval();
 	if (!hasParameter(value)) {
-		if (std::isnan(realApprox(value)))
+		if (std::isnan(approximateValue(value)))
 			return true; // Complex candidate: no real solution.
 		out.solutions.push_back(value);
 		return true;
@@ -2094,7 +2097,7 @@ bool solveLinear(const GiNaC::ex & difference,
 	const GiNaC::ex step = value.diff(parameterSymbol()).eval();
 	if (hasParameter(base) || hasParameter(step))
 		return false;
-	if (std::isnan(realApprox(base)) || std::isnan(realApprox(step)))
+	if (std::isnan(approximateValue(base)) || std::isnan(approximateValue(step)))
 		return true;
 	if (!(value - (base + step * k)).expand().is_zero())
 		return false;
@@ -2317,7 +2320,7 @@ bool sameExclusion(const Exclusion & a, const Exclusion & b) {
 
 void normalizeExclusions(std::vector<Exclusion> & exclusions) {
 	for (Exclusion & exclusion : exclusions) {
-		if (!exclusion.step.is_zero() && realApprox(exclusion.step) < 0)
+		if (!exclusion.step.is_zero() && approximateValue(exclusion.step) < 0)
 			exclusion.step = (-exclusion.step).eval();
 	}
 
@@ -2336,11 +2339,11 @@ void normalizeExclusions(std::vector<Exclusion> & exclusions) {
 
 	std::stable_sort(unique.begin(), unique.end(),
 		[](const Exclusion & a, const Exclusion & b) {
-			const double aBase = realApprox(a.base);
-			const double bBase = realApprox(b.base);
+			const double aBase = orderingKey(a.base);
+			const double bBase = orderingKey(b.base);
 			if (aBase != bBase)
 				return aBase < bBase;
-			return realApprox(a.step) < realApprox(b.step);
+			return orderingKey(a.step) < orderingKey(b.step);
 		});
 	exclusions.swap(unique);
 }
@@ -2408,7 +2411,7 @@ bool nonzeroSet(const GiNaC::ex & expression,
 	exclusions.clear();
 
 	if (!expression.has(variable)) {
-		const double value = realApprox(expression);
+		const double value = approximateValue(expression);
 		if (std::isnan(value))
 			return false;
 		if (value != 0)
@@ -2416,7 +2419,7 @@ bool nonzeroSet(const GiNaC::ex & expression,
 		return true;
 	}
 
-	SolutionSet zeroSet{variable, {}, {}, {}, {}};
+	SolutionSet zeroSet(variable);
 	if (solveCore(expression, GiNaC::ex(0), variable, zeroSet)
 	    != CoreStatus::Solved)
 		return false;
@@ -2445,7 +2448,7 @@ bool tanPoleExclusions(const GiNaC::ex & argument,
 	allowed.push_back(allRealsInterval());
 
 	if (!argument.has(variable)) {
-		const double cosine = realApprox(GiNaC::cos(argument).eval());
+		const double cosine = approximateValue(GiNaC::cos(argument).eval());
 		if (std::isnan(cosine))
 			return false;
 		if (std::abs(cosine) < 1e-12)
@@ -2552,7 +2555,7 @@ EquationResult domainOnlyResult(const DomainInfo & domain,
 	if (domain.allowed.empty())
 		return Contradiction{GiNaC::ex(0), GiNaC::ex(1)};
 
-	SolutionSet set{variable, {}, {}, {}, {}};
+	SolutionSet set(variable);
 	const bool allReals = domain.allowed.size() == 1
 		&& isAllReals(domain.allowed[0]);
 	if (!allReals)
@@ -2837,7 +2840,7 @@ bool removeSubsetFamily(std::vector<SolutionFamily> & families) {
 
 void normalizeFamilies(std::vector<SolutionFamily> & families) {
 	for (SolutionFamily & family : families) {
-		if (realApprox(family.step) < 0)
+		if (approximateValue(family.step) < 0)
 			family.step = (-family.step).eval();
 	}
 
@@ -2849,11 +2852,11 @@ void normalizeFamilies(std::vector<SolutionFamily> & families) {
 
 	std::stable_sort(families.begin(), families.end(),
 		[](const SolutionFamily & a, const SolutionFamily & b) {
-			const double aBase = realApprox(a.base);
-			const double bBase = realApprox(b.base);
+			const double aBase = orderingKey(a.base);
+			const double bBase = orderingKey(b.base);
 			if (aBase != bBase)
 				return aBase < bBase;
-			return realApprox(a.step) < realApprox(b.step);
+			return orderingKey(a.step) < orderingKey(b.step);
 		});
 }
 
@@ -2935,7 +2938,7 @@ EquationResult solveUnivariate(const GiNaC::ex & rawLhs,
 	if (polynomial.is_zero() || cancelsToZero(lhs - rhs))
 		return domainOnlyResult(domain, variable);
 
-	SolutionSet solutions{variable, {}, {}, {}, {}};
+	SolutionSet solutions(variable);
 	if (solveCore(lhs, rhs, variable, solutions) == CoreStatus::Unsupported) {
 		// Bring a rational equation over a common denominator and solve
 		// its numerator. The denominator's roots are rejected below.
