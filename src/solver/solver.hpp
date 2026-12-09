@@ -37,6 +37,13 @@ struct Interval {
 	bool hasUpper = false;
 	GiNaC::ex upper;
 	bool upperClosed = false;
+
+	// The smallest range containing both ranges.
+	Interval mergedWith(const Interval & other) const;
+
+	// Intersects two ranges. Returns false when the intersection is empty,
+	// in which case `result` is left empty.
+	bool intersectWith(const Interval & other, Interval & result) const;
 };
 
 // A value or Solution family removed from an otherwise complete Solution set.

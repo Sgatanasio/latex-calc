@@ -11,6 +11,18 @@
 
 namespace {
 
+// Appends `value` to `out` unless an equivalent element is already present.
+// `equal` decides equivalence; returns true when the value was added.
+template <typename T, typename Equal>
+bool pushUnique(std::vector<T> & out, const T & value, Equal equal) {
+	for (const T & existing : out) {
+		if (equal(existing, value))
+			return false;
+	}
+	out.push_back(value);
+	return true;
+}
+
 std::vector<GiNaC::ex> additiveTerms(const GiNaC::ex & expr) {
 	std::vector<GiNaC::ex> terms;
 	if (GiNaC::is_a<GiNaC::add>(expr)) {
@@ -69,11 +81,10 @@ void cancelCommonAdditiveTerms(GiNaC::ex & lhs, GiNaC::ex & rhs) {
 void collectSymbols(const GiNaC::ex & expr, std::vector<GiNaC::symbol> & out) {
 	if (GiNaC::is_a<GiNaC::symbol>(expr)) {
 		const GiNaC::symbol & sym = GiNaC::ex_to<GiNaC::symbol>(expr);
-		for (const GiNaC::symbol & existing : out) {
-			if (existing.is_equal(sym))
-				return;
-		}
-		out.push_back(sym);
+		pushUnique(out, sym, [](const GiNaC::symbol & a,
+		                        const GiNaC::symbol & b) {
+			return a.is_equal(b);
+		});
 		return;
 	}
 	for (std::size_t i = 0; i < expr.nops(); ++i)
@@ -263,15 +274,10 @@ double orderingKey(const GiNaC::ex & value) {
 void sortAndDeduplicate(std::vector<GiNaC::ex> & roots) {
 	std::vector<GiNaC::ex> unique;
 	for (const GiNaC::ex & root : roots) {
-		bool duplicate = false;
-		for (const GiNaC::ex & existing : unique) {
-			if (existing.is_equal(root)) {
-				duplicate = true;
-				break;
-			}
-		}
-		if (!duplicate)
-			unique.push_back(root);
+		pushUnique(unique, root, [](const GiNaC::ex & a,
+		                            const GiNaC::ex & b) {
+			return a.is_equal(b);
+		});
 	}
 
 	std::stable_sort(unique.begin(), unique.end(),
@@ -1273,15 +1279,10 @@ void collectAtomCandidates(const GiNaC::ex & expression,
 	Atom atom;
 	if (detectAtom(expression, atom) && atom.kind != AtomKind::None
 	    && atom.argument.has(variable)) {
-		bool duplicate = false;
-		for (const AtomCandidate & existing : out) {
-			if (existing.expression.is_equal(expression)) {
-				duplicate = true;
-				break;
-			}
-		}
-		if (!duplicate)
-			out.push_back(AtomCandidate{expression, atom});
+		pushUnique(out, AtomCandidate{expression, atom},
+		           [](const AtomCandidate & a, const AtomCandidate & b) {
+			return a.expression.is_equal(b.expression);
+		});
 	}
 	for (std::size_t i = 0; i < expression.nops(); ++i)
 		collectAtomCandidates(expression.op(i), variable, out);
@@ -2335,17 +2336,8 @@ void normalizeExclusions(std::vector<Exclusion> & exclusions) {
 	}
 
 	std::vector<Exclusion> unique;
-	for (const Exclusion & exclusion : exclusions) {
-		bool duplicate = false;
-		for (const Exclusion & existing : unique) {
-			if (sameExclusion(existing, exclusion)) {
-				duplicate = true;
-				break;
-			}
-		}
-		if (!duplicate)
-			unique.push_back(exclusion);
-	}
+	for (const Exclusion & exclusion : exclusions)
+		pushUnique(unique, exclusion, sameExclusion);
 
 	std::stable_sort(unique.begin(), unique.end(),
 		[](const Exclusion & a, const Exclusion & b) {
@@ -2741,17 +2733,8 @@ bool sameFamily(const SolutionFamily & a, const SolutionFamily & b) {
 
 void deduplicateFamilies(std::vector<SolutionFamily> & families) {
 	std::vector<SolutionFamily> unique;
-	for (const SolutionFamily & family : families) {
-		bool duplicate = false;
-		for (const SolutionFamily & existing : unique) {
-			if (sameFamily(existing, family)) {
-				duplicate = true;
-				break;
-			}
-		}
-		if (!duplicate)
-			unique.push_back(family);
-	}
+	for (const SolutionFamily & family : families)
+		pushUnique(unique, family, sameFamily);
 	families.swap(unique);
 }
 
