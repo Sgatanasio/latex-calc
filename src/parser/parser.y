@@ -26,13 +26,6 @@ std::unique_ptr<ExpNode> own(ExpNode * node) {
 
 } // namespace
 
-// ASTs built for each statement in the input program, in input order.
-std::vector<std::unique_ptr<Statement> > programAST;
-
-const std::vector<std::unique_ptr<Statement> > & getProgramAST() {
-	return programAST;
-}
-
 %}
 
 %define parse.error verbose

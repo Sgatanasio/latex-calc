@@ -320,7 +320,7 @@ bool isPointInterval(const Interval & interval) {
 		&& interval.upperClosed && interval.lower.is_equal(interval.upper);
 }
 
-	int compareIntervalValues(const GiNaC::ex & a, const GiNaC::ex & b) {
+int compareIntervalValues(const GiNaC::ex & a, const GiNaC::ex & b) {
 	if (a.is_equal(b))
 		return 0;
 	const double left = orderingKey(a);
@@ -381,49 +381,6 @@ bool intervalsTouch(const Interval & a, const Interval & b) {
 	return a.upperClosed || b.lowerClosed;
 }
 
-Interval mergeIntervalPair(const Interval & a, const Interval & b) {
-	Interval merged;
-
-	if (!a.hasLower || !b.hasLower) {
-		merged.hasLower = false;
-	} else {
-		const int order = compareIntervalValues(a.lower, b.lower);
-		if (order < 0) {
-			merged.hasLower = true;
-			merged.lower = a.lower;
-			merged.lowerClosed = a.lowerClosed;
-		} else if (order > 0) {
-			merged.hasLower = true;
-			merged.lower = b.lower;
-			merged.lowerClosed = b.lowerClosed;
-		} else {
-			merged.hasLower = true;
-			merged.lower = a.lower;
-			merged.lowerClosed = a.lowerClosed || b.lowerClosed;
-		}
-	}
-
-	if (!a.hasUpper || !b.hasUpper) {
-		merged.hasUpper = false;
-	} else {
-		const int order = compareIntervalValues(a.upper, b.upper);
-		if (order > 0) {
-			merged.hasUpper = true;
-			merged.upper = a.upper;
-			merged.upperClosed = a.upperClosed;
-		} else if (order < 0) {
-			merged.hasUpper = true;
-			merged.upper = b.upper;
-			merged.upperClosed = b.upperClosed;
-		} else {
-			merged.hasUpper = true;
-			merged.upper = a.upper;
-			merged.upperClosed = a.upperClosed || b.upperClosed;
-		}
-	}
-	return merged;
-}
-
 void normalizeIntervalList(std::vector<Interval> & intervals) {
 	std::vector<Interval> cleaned;
 	for (const Interval & interval : intervals) {
@@ -435,68 +392,11 @@ void normalizeIntervalList(std::vector<Interval> & intervals) {
 	std::vector<Interval> merged;
 	for (const Interval & interval : cleaned) {
 		if (!merged.empty() && intervalsTouch(merged.back(), interval))
-			merged.back() = mergeIntervalPair(merged.back(), interval);
+			merged.back() = merged.back().mergedWith(interval);
 		else
 			merged.push_back(interval);
 	}
 	intervals.swap(merged);
-}
-
-bool intersectIntervals(const Interval & a, const Interval & b,
-                        Interval & result) {
-	result = Interval{};
-
-	if (!a.hasLower) {
-		result.hasLower = b.hasLower;
-		result.lower = b.lower;
-		result.lowerClosed = b.lowerClosed;
-	} else if (!b.hasLower) {
-		result.hasLower = true;
-		result.lower = a.lower;
-		result.lowerClosed = a.lowerClosed;
-	} else {
-		const int order = compareIntervalValues(a.lower, b.lower);
-		if (order > 0) {
-			result.hasLower = true;
-			result.lower = a.lower;
-			result.lowerClosed = a.lowerClosed;
-		} else if (order < 0) {
-			result.hasLower = true;
-			result.lower = b.lower;
-			result.lowerClosed = b.lowerClosed;
-		} else {
-			result.hasLower = true;
-			result.lower = a.lower;
-			result.lowerClosed = a.lowerClosed && b.lowerClosed;
-		}
-	}
-
-	if (!a.hasUpper) {
-		result.hasUpper = b.hasUpper;
-		result.upper = b.upper;
-		result.upperClosed = b.upperClosed;
-	} else if (!b.hasUpper) {
-		result.hasUpper = true;
-		result.upper = a.upper;
-		result.upperClosed = a.upperClosed;
-	} else {
-		const int order = compareIntervalValues(a.upper, b.upper);
-		if (order < 0) {
-			result.hasUpper = true;
-			result.upper = a.upper;
-			result.upperClosed = a.upperClosed;
-		} else if (order > 0) {
-			result.hasUpper = true;
-			result.upper = b.upper;
-			result.upperClosed = b.upperClosed;
-		} else {
-			result.hasUpper = true;
-			result.upper = a.upper;
-			result.upperClosed = a.upperClosed && b.upperClosed;
-		}
-	}
-
-	return !intervalIsEmpty(result);
 }
 
 bool intervalContains(const Interval & interval, const GiNaC::ex & point) {
@@ -1826,7 +1726,7 @@ bool restrictToNonnegative(SolutionSet & part,
 	for (const Interval & interval : part.intervals) {
 		for (const Interval & allowedInterval : allowed) {
 			Interval intersection;
-			if (intersectIntervals(interval, allowedInterval,
+			if (interval.intersectWith(allowedInterval,
 			                       intersection))
 				restricted.push_back(intersection);
 		}
@@ -2317,7 +2217,7 @@ void intersectIntervalLists(std::vector<Interval> & target,
 	for (const Interval & a : target) {
 		for (const Interval & b : other) {
 			Interval intersection;
-			if (intersectIntervals(a, b, intersection))
+			if (a.intersectWith(b, intersection))
 				result.push_back(intersection);
 		}
 	}
@@ -2720,7 +2620,7 @@ void restrictSolutionSetToDomain(SolutionSet & set,
 	for (const Interval & interval : set.intervals) {
 		for (const Interval & allowed : domain.allowed) {
 			Interval intersection;
-			if (intersectIntervals(interval, allowed, intersection))
+			if (interval.intersectWith(allowed, intersection))
 				restricted.push_back(intersection);
 		}
 	}
@@ -3311,6 +3211,107 @@ void printInterval(std::ostream & out, const SolutionSet & set,
 }
 
 } // namespace
+
+// The endpoint selection needs the ordering and emptiness helpers above, so
+// the members are defined here rather than inside the anonymous namespace.
+Interval Interval::mergedWith(const Interval & other) const {
+	Interval merged;
+
+	if (!this->hasLower || !other.hasLower) {
+		merged.hasLower = false;
+	} else {
+		const int order = compareIntervalValues(this->lower, other.lower);
+		if (order < 0) {
+			merged.hasLower = true;
+			merged.lower = this->lower;
+			merged.lowerClosed = this->lowerClosed;
+		} else if (order > 0) {
+			merged.hasLower = true;
+			merged.lower = other.lower;
+			merged.lowerClosed = other.lowerClosed;
+		} else {
+			merged.hasLower = true;
+			merged.lower = this->lower;
+			merged.lowerClosed = this->lowerClosed || other.lowerClosed;
+		}
+	}
+
+	if (!this->hasUpper || !other.hasUpper) {
+		merged.hasUpper = false;
+	} else {
+		const int order = compareIntervalValues(this->upper, other.upper);
+		if (order > 0) {
+			merged.hasUpper = true;
+			merged.upper = this->upper;
+			merged.upperClosed = this->upperClosed;
+		} else if (order < 0) {
+			merged.hasUpper = true;
+			merged.upper = other.upper;
+			merged.upperClosed = other.upperClosed;
+		} else {
+			merged.hasUpper = true;
+			merged.upper = this->upper;
+			merged.upperClosed = this->upperClosed || other.upperClosed;
+		}
+	}
+	return merged;
+}
+
+bool Interval::intersectWith(const Interval & other, Interval & result) const {
+	result = Interval{};
+
+	if (!this->hasLower) {
+		result.hasLower = other.hasLower;
+		result.lower = other.lower;
+		result.lowerClosed = other.lowerClosed;
+	} else if (!other.hasLower) {
+		result.hasLower = true;
+		result.lower = this->lower;
+		result.lowerClosed = this->lowerClosed;
+	} else {
+		const int order = compareIntervalValues(this->lower, other.lower);
+		if (order > 0) {
+			result.hasLower = true;
+			result.lower = this->lower;
+			result.lowerClosed = this->lowerClosed;
+		} else if (order < 0) {
+			result.hasLower = true;
+			result.lower = other.lower;
+			result.lowerClosed = other.lowerClosed;
+		} else {
+			result.hasLower = true;
+			result.lower = this->lower;
+			result.lowerClosed = this->lowerClosed && other.lowerClosed;
+		}
+	}
+
+	if (!this->hasUpper) {
+		result.hasUpper = other.hasUpper;
+		result.upper = other.upper;
+		result.upperClosed = other.upperClosed;
+	} else if (!other.hasUpper) {
+		result.hasUpper = true;
+		result.upper = this->upper;
+		result.upperClosed = this->upperClosed;
+	} else {
+		const int order = compareIntervalValues(this->upper, other.upper);
+		if (order < 0) {
+			result.hasUpper = true;
+			result.upper = this->upper;
+			result.upperClosed = this->upperClosed;
+		} else if (order > 0) {
+			result.hasUpper = true;
+			result.upper = other.upper;
+			result.upperClosed = other.upperClosed;
+		} else {
+			result.hasUpper = true;
+			result.upper = this->upper;
+			result.upperClosed = this->upperClosed && other.upperClosed;
+		}
+	}
+
+	return !intervalIsEmpty(result);
+}
 
 EquationResult solveEquation(const GiNaC::ex & rawLhs, const GiNaC::ex & rawRhs,
 	const std::vector<DomainRestriction> & extraRestrictions) {
