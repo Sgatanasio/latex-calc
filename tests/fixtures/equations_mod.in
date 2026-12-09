@@ -1,0 +1,7 @@
+% mod stays symbolic with a symbolic operand; equations fall back to a Relation
+x \mod 2;
+x \mod 2=1;
+x \mod 2=0;
+5 \mod 2;
+-5 \mod 2;
+x \mod y;

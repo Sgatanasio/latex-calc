@@ -22,6 +22,10 @@ unsigned ceilSerial = GiNaC::function::register_new(
 	GiNaC::function_options("ceil", 1));
 unsigned roundSerial = GiNaC::function::register_new(
 	GiNaC::function_options("round", 1));
+// \mod stays symbolic when either operand is symbolic, so the solver can
+// report a Relation instead of mistaking it for a numeric value.
+unsigned modSerial = GiNaC::function::register_new(
+	GiNaC::function_options("mod", 2));
 
 GiNaC::ex stepFunction(const std::string & name, const GiNaC::ex & argument) {
 	if (name == "floor")
@@ -475,8 +479,13 @@ GiNaC::ex PowerNode::evaluate() const {
 }
 
 GiNaC::ex ModNode::evaluate() const {
-	return GiNaC::mod(GiNaC::ex_to<GiNaC::numeric>(this->_left->evaluate()),
-	                  GiNaC::ex_to<GiNaC::numeric>(this->_right->evaluate()));
+	const GiNaC::ex left = this->_left->evaluate();
+	const GiNaC::ex right = this->_right->evaluate();
+	if (!GiNaC::is_a<GiNaC::numeric>(left)
+	    || !GiNaC::is_a<GiNaC::numeric>(right))
+		return GiNaC::function(modSerial, left, right);
+	return GiNaC::mod(GiNaC::ex_to<GiNaC::numeric>(left),
+	                  GiNaC::ex_to<GiNaC::numeric>(right));
 }
 
 // ---------------------------------------------------------------------------
