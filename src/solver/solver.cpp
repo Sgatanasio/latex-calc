@@ -1863,8 +1863,9 @@ bool isStepFunction(AtomKind kind) {
 
 // Solves floor/ceil/round(u) = c. A step function only takes integer values,
 // so a non-integer c leaves the set empty. For an integer c the equation is a
-// range on u: [c, c+1) for floor, (c-1, c] for ceil, and [c-1/2, c+1/2) for
-// round (half away from zero). A linear u is inverted into an interval for the
+// range on u: [c, c+1) for floor, (c-1, c] for ceil, and for round (half away
+// from zero) [c-1/2, c+1/2) when c > 0, (c-1/2, c+1/2] when c < 0, and
+// (-1/2, 1/2) when c = 0. A linear u is inverted into an interval for the
 // variable. The fixed point u = u is instead exactly the integer family u = k.
 CoreStatus solveStepFunction(const Atom & atom, const GiNaC::ex & constant,
                              const GiNaC::symbol & variable,
@@ -1911,12 +1912,15 @@ CoreStatus solveStepFunction(const Atom & atom, const GiNaC::ex & constant,
 		argumentRange.upperClosed = true;
 		break;
 	case AtomKind::Round:
+		// round is half away from zero: the end that rounds toward the
+		// target is closed, the other one is open. For zero both ends
+		// are open because -1/2 rounds to -1 and 1/2 rounds to 1.
 		argumentRange.lower
 			= (constant - GiNaC::numeric(1, 2)).eval();
-		argumentRange.lowerClosed = true;
 		argumentRange.upper
 			= (constant + GiNaC::numeric(1, 2)).eval();
-		argumentRange.upperClosed = false;
+		argumentRange.lowerClosed = target.is_positive();
+		argumentRange.upperClosed = target.is_negative();
 		break;
 	default:
 		return CoreStatus::Unsupported;

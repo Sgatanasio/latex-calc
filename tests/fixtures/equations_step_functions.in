@@ -3,3 +3,7 @@
 \ceil(x)=0;
 \round(x)=0;
 \floor(2x)=0;
+\round(x)=1;
+\round(x)=-1;
+\round(2x)=0;
+\round(-x)=1;
