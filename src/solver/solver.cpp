@@ -517,6 +517,16 @@ bool rationalNumeric(const GiNaC::ex & value, GiNaC::numeric & out) {
 	return true;
 }
 
+// Stores value/step when it is rational and reports whether it is an integer.
+// Used to compare two arithmetic families without floating point.
+bool integerRatio(const GiNaC::ex & value, const GiNaC::ex & step,
+                  GiNaC::numeric & ratio) {
+	const GiNaC::ex quotient = (value / step).eval();
+	if (!rationalNumeric(quotient, ratio))
+		return false;
+	return ratio.is_integer();
+}
+
 int greatestCommonDivisor(int a, int b) {
 	a = a < 0 ? -a : a;
 	b = b < 0 ? -b : b;
@@ -2662,10 +2672,8 @@ bool valueIsExcluded(const std::vector<Exclusion> & exclusions,
 				return true;
 			continue;
 		}
-		const GiNaC::ex ratio
-			= ((value - exclusion.base) / exclusion.step).eval();
 		GiNaC::numeric number;
-		if (rationalNumeric(ratio, number) && number.is_integer())
+		if (integerRatio(value - exclusion.base, exclusion.step, number))
 			return true;
 	}
 	return false;
@@ -2676,17 +2684,13 @@ bool familyIsExcluded(const std::vector<Exclusion> & exclusions,
 	for (const Exclusion & exclusion : exclusions) {
 		if (exclusion.step.is_zero())
 			continue;
-		const GiNaC::ex stepRatio
-			= (family.step / exclusion.step).eval();
 		GiNaC::numeric ratio;
-		if (!rationalNumeric(stepRatio, ratio) || !ratio.is_integer()
+		if (!integerRatio(family.step, exclusion.step, ratio)
 		    || !ratio.is_positive())
 			continue;
-		const GiNaC::ex offset
-			= ((family.base - exclusion.base) / exclusion.step).eval();
-		GiNaC::numeric offsetValue;
-		if (rationalNumeric(offset, offsetValue)
-		    && offsetValue.is_integer())
+		GiNaC::numeric offset;
+		if (integerRatio(family.base - exclusion.base, exclusion.step,
+		                 offset))
 			return true;
 	}
 	return false;
@@ -2758,21 +2762,18 @@ bool mergeFamilyPair(std::vector<SolutionFamily> & families) {
 		for (std::size_t j = i + 1; j < families.size(); ++j) {
 			if (!families[i].step.is_equal(families[j].step))
 				continue;
-			const GiNaC::ex ratio
-				= ((families[j].base - families[i].base)
-				   / families[i].step).eval();
+			const GiNaC::ex difference
+				= families[j].base - families[i].base;
 			GiNaC::numeric value;
-			if (!rationalNumeric(ratio, value))
-				continue;
-			if (value.is_integer()) {
+			if (integerRatio(difference, families[i].step, value)) {
 				families.erase(families.begin()
 				               + static_cast<std::ptrdiff_t>(j));
 				return true;
 			}
-			// A non-integer rational is half-integer exactly when twice
-			// its value is an integer.
-			const GiNaC::numeric doubled = value * 2;
-			if (doubled.is_integer() && !value.is_integer()) {
+			// The bases differ by half a step when twice their ratio is
+			// an odd integer.
+			GiNaC::numeric doubled;
+			if (integerRatio(2 * difference, families[i].step, doubled)) {
 				families[i].step
 					= (families[i].step / 2).eval();
 				// Both bases describe the same coset. Reduce the kept
@@ -2816,19 +2817,14 @@ bool removeSubsetFamily(std::vector<SolutionFamily> & families) {
 		for (std::size_t j = 0; j < families.size(); ++j) {
 			if (i == j)
 				continue;
-			const GiNaC::ex ratio
-				= (families[i].step / families[j].step).eval();
 			GiNaC::numeric stepRatio;
-			if (!rationalNumeric(ratio, stepRatio)
-			    || !stepRatio.is_integer()
+			if (!integerRatio(families[i].step, families[j].step,
+			                  stepRatio)
 			    || !stepRatio.is_positive())
 				continue;
-			const GiNaC::ex offset
-				= ((families[i].base - families[j].base)
-				   / families[j].step).eval();
 			GiNaC::numeric offsetValue;
-			if (!rationalNumeric(offset, offsetValue)
-			    || !offsetValue.is_integer())
+			if (!integerRatio(families[i].base - families[j].base,
+			                  families[j].step, offsetValue))
 				continue;
 			families.erase(families.begin()
 			               + static_cast<std::ptrdiff_t>(i));
