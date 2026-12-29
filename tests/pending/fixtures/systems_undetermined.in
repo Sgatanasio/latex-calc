@@ -1,0 +1,11 @@
+% Later Variables stay undetermined
+\system; x+y+z=6; x-y=0; \solve;
+\system; x+y=3; \solve;
+\system; y+x=3; \solve;
+\system; x=1; y+z=2; \solve;
+\system; x-2y=0; \solve;
+% Redundant Equations add nothing
+\system; x+y=3; 2x+2y=6; \solve;
+% Terms are ordered alphabetically, whatever the input order
+\system; d+c+b+a=10; a-b=0; \solve;
+\system; z+y+x=0; \solve;

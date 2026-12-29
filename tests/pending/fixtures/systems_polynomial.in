@@ -1,0 +1,14 @@
+% Polynomial Systems with finitely many Solutions
+\system; x^2+y^2=25; x+y=7; \solve;
+\system; x y=6; x+y=5; \solve;
+\system; x y=0; x+y=2; \solve;
+\system; x^2=4; y=x+1; \solve;
+\system; x^2+y^2=5; x^2-y^2=3; \solve;
+\system; x^2+y^2=4; x=y; \solve;
+\system; x+y+z=6; x=1; y z=6; \solve;
+% A repeated Solution is listed once
+\system; y=x^2; y=2x-1; \solve;
+% No real Solution
+\system; x^2+y^2=1; x+y=5; \solve;
+% No exact method applies
+\system; x^5-x=1; y=x+1; \solve;

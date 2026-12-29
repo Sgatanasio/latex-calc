@@ -1,0 +1,11 @@
+% A Variable with a range of values stays undetermined
+\system; \floor(x)=2; \solve;
+\system; \floor(x)=2; x+y=5; \solve;
+\system; \floor(x)=2; y=1; \solve;
+\system; \abs(x)=x; y=2x; \solve;
+\system; \floor(x)=2; \floor(y)=3; \solve;
+% Separate ranges are separate Solutions
+\system; \abs(x^2-1)=x^2-1; y=x; \solve;
+% Another Equation selects a value from the range
+\system; \floor(x)=2; 2x=5; \solve;
+\system; \floor(x)=2; x=7; \solve;

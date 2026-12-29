@@ -1,0 +1,10 @@
+% Misused Commands and malformed Statements inside a System
+\solve;
+\system; \solve;
+\system; x=1; \system; y=2; \solve;
+\system; x+y=3; (x-y=1; \solve;
+\system; x+y=3; x-y=1; \solve;
+\system; 2+; x=1; \solve;
+2+2;
+\solve
+x=2;

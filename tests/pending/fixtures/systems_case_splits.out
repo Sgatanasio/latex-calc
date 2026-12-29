@@ -1,0 +1,11 @@
+(x = 0) or (y = 0)
+(x = 1) or (y = 2)
+(a = 0) or (x = 1)
+(x = y/z, z \ne 0) or (y = 0, z = 0)
+x = 1/z, z \ne 0
+(x = -z^{1/2}, z \ge 0) or (x = z^{1/2}, z \ge 0)
+x = 3-y, y \ne 3
+y = 2, x \ne 0
+x \ne 0
+x = 2, y = 1/2
+0=1

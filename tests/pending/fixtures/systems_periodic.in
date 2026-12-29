@@ -1,0 +1,10 @@
+% One shared integer parameter
+\system; \sin(x)=0; \solve;
+\system; \sin(x)=0; y=x+1; \solve;
+\system; \sin(x)=1/2; y=2x; \solve;
+% Independent integer parameters
+\system; \sin(x)=0; \sin(y)=0; \solve;
+% Another Equation selects one member of the family
+\system; \sin(x)=0; x=\pi; \solve;
+\system; \sin(x)=0; x+y=\pi; y=0; \solve;
+\system; \sin(x)=0; x=\pi/2; \solve;

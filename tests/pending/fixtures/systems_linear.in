@@ -1,0 +1,28 @@
+% Linear Systems with one Solution
+\system; x+y=3; x-y=1; \solve;
+\system
+2x+3y-z=5
+x-y+z=2
+x+y+z=6
+\solve
+\system; 2x+y=1; x-y=1; \solve;
+\system; b+a=3; b-a=1; \solve;
+\system; 2x=4; \solve;
+\system; x+y=y+3; y=1; \solve;
+% More Equations than Variables
+\system; x+y=3; x-y=1; 2x+y=5; \solve;
+\system; x+y=3; x-y=1; 2x+y=6; \solve;
+% Contradictions, undefined sides, and Identities
+\system; x+y=1; x+y=2; \solve;
+\system; \ln(0)=x; y=1; \solve;
+\system; x=x; y+1=1+y; \solve;
+% Domain restrictions survive cancellation
+\system; x/x=1; x+y=3; x-y=1; \solve;
+\system; x/x=1; x=0; \solve;
+% A System that cannot be solved prints as Relations
+\system; x+y=3; x!+y=5; \solve;
+% Expressions are evaluated at once and do not join the System
+\system; x=1; 2+2; y=2; \solve;
+% Outside a System nothing changes, and Variables are not bound
+x+y=3;
+x;

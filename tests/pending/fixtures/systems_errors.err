@@ -1,0 +1,8 @@
+line 2: \solve without an open System
+line 3: \solve on an empty System
+line 4: \system while a System is already open
+line 5: syntax error, unexpected EQUAL, expecting RPAREN
+line 5: \solve refused, the System has a malformed Statement
+line 7: syntax error, unexpected STMT_END
+line 7: \solve refused, the System has a malformed Statement
+line 9: \solve without an open System
