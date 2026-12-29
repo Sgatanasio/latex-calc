@@ -1,0 +1,18 @@
+latex-calc - a symbolic calculator for LaTeX-style math
+
+Reads Statements from standard input and prints the simplest form of each one.
+Expressions are simplified exactly; Equations are solved.
+
+Usage:
+  latex-calc               evaluate Statements from standard input
+  latex-calc help [topic]  show this help, or the help for a topic
+  latex-calc -h, --help    show this help
+
+Topics:
+  equations  what can be solved and how to read the results
+  functions  predefined functions, constants, and units
+  notation   how to write numbers, operators, and Statements
+
+Example:
+  $ echo 'x^2-5x+6=0' | latex-calc
+  x = 2 or x = 3
