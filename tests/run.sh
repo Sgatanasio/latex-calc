@@ -26,6 +26,7 @@ while IFS= read -r in_file; do
 	exp_out="${base}.out"
 	exp_err="${base}.err"
 	exp_exit_file="${base}.exit"
+	args_file="${base}.args"
 
 	if [ ! -f "$exp_out" ]; then
 		echo "FAIL $name: missing expected stdout fixture $exp_out"
@@ -38,11 +39,16 @@ while IFS= read -r in_file; do
 		exp_exit="$(tr -d '[:space:]' < "$exp_exit_file")"
 	fi
 
+	args=()
+	if [ -f "$args_file" ]; then
+		read -ra args < "$args_file"
+	fi
+
 	act_out="$tmp_dir/${name}.out"
 	act_err="$tmp_dir/${name}.err"
 
 	set +e
-	"$BIN" < "$in_file" > "$act_out" 2> "$act_err"
+	"$BIN" "${args[@]}" < "$in_file" > "$act_out" 2> "$act_err"
 	act_exit=$?
 	set -e
 
@@ -81,6 +87,38 @@ if [ "$total" -eq 0 ]; then
 	echo "error: no fixtures found in $FIXTURES_DIR" >&2
 	exit 1
 fi
+
+# Every "input => output" example printed by the help must be true.
+for topic in equations functions notation; do
+	total=$((total + 1))
+	ok=1
+	examples=0
+	if ! help_text="$("$BIN" help "$topic")"; then
+		echo "FAIL help_examples_$topic: help exited with an error"
+		ok=0
+	fi
+	while IFS= read -r line; do
+		[[ "$line" == *" => "* ]] || continue
+		examples=$((examples + 1))
+		input="${line%% => *}"
+		expected="${line#* => }"
+		actual="$(printf '%s\n' "$input" | "$BIN" 2>&1)" || true
+		if [ "$actual" != "$expected" ]; then
+			echo "FAIL help_examples_$topic: '$input' expected '$expected', got '$actual'"
+			ok=0
+		fi
+	done <<< "$help_text"
+	if [ "$examples" -eq 0 ]; then
+		echo "FAIL help_examples_$topic: no examples found"
+		ok=0
+	fi
+	if [ "$ok" -eq 1 ]; then
+		echo "PASS help_examples_$topic"
+		passed=$((passed + 1))
+	else
+		failed=$((failed + 1))
+	fi
+done
 
 echo "$passed/$total passed, $failed failed"
 [ "$failed" -eq 0 ]
